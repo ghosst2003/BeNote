@@ -1,0 +1,21 @@
+[Unit]
+Description=BeNote FastAPI service
+After=network.target mysql.service
+
+[Service]
+Type=simple
+User=benote
+Group=benote
+WorkingDirectory=/srv/benote/app/backend
+EnvironmentFile=/etc/benote/benote.env
+ExecStart=/srv/benote/app/backend/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/benote/uploads
+
+[Install]
+WantedBy=multi-user.target
