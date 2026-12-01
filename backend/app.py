@@ -5,19 +5,26 @@ import os
 import re
 import secrets
 import shutil
+import smtplib
+import ssl
+import logging
+import threading
+import time
+from collections import deque
+from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, create_engine, select, func, delete
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, create_engine, select, func, delete, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 from starlette.datastructures import UploadFile
@@ -45,12 +52,22 @@ class User(Base):
     language: Mapped[str | None] = mapped_column(String(2), nullable=True)
     is_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default='0')
     is_disabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default='0')
+    email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default='1')
 
 class LoginSession(Base):
     __tablename__ = 'login_sessions'
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey('users.id'), nullable=False, index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+class EmailToken(Base):
+    __tablename__ = 'email_tokens'
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey('users.id'), nullable=False, index=True)
+    purpose: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 class Post(Base):
     __tablename__ = 'posts'
@@ -135,7 +152,9 @@ class StatusInput(BaseModel):
 class Register(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=8, max_length=128)
+    password_confirm: str = Field(min_length=8, max_length=128)
     display_name: str = Field(min_length=1, max_length=80)
+    language: Literal['zh', 'en'] = 'zh'
     @field_validator('email')
     @classmethod
     def valid_email(cls, value):
@@ -153,6 +172,25 @@ class Register(BaseModel):
 class Login(BaseModel):
     email: str = Field(max_length=254)
     password: str = Field(max_length=128)
+
+class EmailRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    language: Literal['zh', 'en'] = 'zh'
+
+    @field_validator('email')
+    @classmethod
+    def valid_email(cls, value):
+        value = value.strip().lower()
+        if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', value):
+            raise ValueError('invalid email')
+        return value
+
+class TokenRequest(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+
+class ResetPassword(TokenRequest):
+    password: str = Field(min_length=8, max_length=128)
+    password_confirm: str = Field(min_length=8, max_length=128)
 
 class CreatePost(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -189,7 +227,7 @@ async def prevent_sensitive_caching(request, call_next):
             return JSONResponse(status_code=403, content={'detail': {'code': 'INVALID_REQUEST'}})
     path = request.url.path
     content_type = request.headers.get('content-type', '').split(';')[0].strip().lower()
-    json_post = path in {'/api/auth/register', '/api/auth/login', '/api/posts'} or bool(re.fullmatch(r'/api/posts/\d+/(like|comments|reports)', path))
+    json_post = path in {'/api/auth/register', '/api/auth/login', '/api/auth/resend-verification', '/api/auth/verify-email', '/api/auth/forgot-password', '/api/auth/reset-password', '/api/posts'} or bool(re.fullmatch(r'/api/posts/\d+/(like|comments|reports)', path))
     if ((request.method == 'POST' and json_post) or request.method == 'PATCH') and content_type != 'application/json':
         response = JSONResponse(status_code=415, content={'detail': {'code': 'VALIDATION_ERROR'}})
     else:
@@ -231,7 +269,7 @@ def current_user(benote_session: str | None = Cookie(default=None), db: Session 
     if not record or record.expires_at <= utc_now():
         return None
     user = db.get(User, record.user_id)
-    return user if user and not user.is_disabled else None
+    return user if user and not user.is_disabled and user.email_verified else None
 
 def require_user(user: User | None = Depends(current_user)):
     if not user: error(401, 'AUTH_REQUIRED')
@@ -250,25 +288,187 @@ def create_login(response, db, user):
     db.commit()
     response.set_cookie(COOKIE_NAME, token, max_age=30 * 24 * 60 * 60, httponly=True, secure=COOKIE_SECURE, samesite='lax', path='/')
 
+# Per-process limits supplement per-account email cooldown. A reverse proxy or
+# shared limiter should enforce deployment-wide limits when scaling workers.
+_mail_rate_lock = threading.Lock()
+_mail_rate_events = {}
+
+def enforce_mail_rate(request):
+    key = request.client.host if request.client else 'unknown'
+    now = time.monotonic()
+    with _mail_rate_lock:
+        # Bound stale entries as well as requests from a single client.
+        for old_key in list(_mail_rate_events):
+            events = _mail_rate_events[old_key]
+            while events and events[0] <= now - 60:
+                events.popleft()
+            if not events:
+                del _mail_rate_events[old_key]
+        events = _mail_rate_events.setdefault(key, deque())
+        if len(events) >= 10 or len(_mail_rate_events) > 5000:
+            error(429, 'RATE_LIMITED')
+        events.append(now)
+
+def mail_settings():
+    host = os.getenv('MAIL_HOST', '').strip()
+    username = os.getenv('MAIL_USERNAME', '')
+    password = os.getenv('MAIL_PASSWORD', '')
+    sender = os.getenv('MAIL_FROM', '').strip()
+    security = os.getenv('MAIL_SECURITY', '').strip().lower()
+    base = os.getenv('PUBLIC_BASE_URL', '').strip()
+    try:
+        port = int(os.getenv('MAIL_PORT', ''))
+        parsed = urlsplit(base)
+        local_http = parsed.scheme == 'http' and parsed.hostname in {'localhost', '127.0.0.1', '::1'}
+        if not host or not sender or security not in {'ssl', 'starttls'} or not 1 <= port <= 65535:
+            raise ValueError('incomplete')
+        if bool(username) != bool(password) or '\n' in sender or '\r' in sender:
+            raise ValueError('invalid credentials or sender')
+        if (parsed.scheme != 'https' and not local_http) or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError('invalid public URL')
+        # Trigger validation of malformed ports while keeping the configured path.
+        _ = parsed.port
+        return {'host':host, 'port':port, 'username':username, 'password':password,
+                'sender':sender, 'security':security, 'base':base.rstrip('/') + '/'}
+    except (ValueError, TypeError):
+        error(503, 'MAIL_UNAVAILABLE')
+
+def send_auth_email(settings, email, purpose, token, language):
+    fragment = 'verify_email' if purpose == 'verify' else 'reset_password'
+    link = settings['base'] + '#' + fragment + '=' + token
+    message = EmailMessage()
+    message['From'] = settings['sender']
+    message['To'] = email
+    if language == 'en':
+        message['Subject'] = 'Verify your BeNote email' if purpose == 'verify' else 'Reset your BeNote password'
+        message.set_content(('Open the following link to verify your email:' if purpose == 'verify' else 'Open the following link to reset your password:') + '\n\n' + link + ('\n\nThis link expires in 24 hours.' if purpose == 'verify' else '\n\nThis link expires in 30 minutes.'))
+    else:
+        message['Subject'] = '验证您的 BeNote 邮箱' if purpose == 'verify' else '重置您的 BeNote 密码'
+        message.set_content(('请打开以下链接验证邮箱：' if purpose == 'verify' else '请打开以下链接重置密码：') + '\n\n' + link + ('\n\n链接将在 24 小时后失效。' if purpose == 'verify' else '\n\n链接将在 30 分钟后失效。'))
+    context = ssl.create_default_context()
+    if settings['security'] == 'ssl':
+        smtp = smtplib.SMTP_SSL(settings['host'], settings['port'], timeout=10, context=context)
+    else:
+        smtp = smtplib.SMTP(settings['host'], settings['port'], timeout=10)
+    with smtp:
+        if settings['security'] == 'starttls':
+            smtp.ehlo()
+            smtp.starttls(context=context)
+            smtp.ehlo()
+        if settings['username']:
+            smtp.login(settings['username'], settings['password'])
+        smtp.send_message(message)
+
+def issue_email_token(db, user, purpose, language, settings):
+    now = utc_now()
+    last = db.scalar(select(EmailToken.created_at).where(EmailToken.user_id == user.id, EmailToken.purpose == purpose).order_by(EmailToken.created_at.desc()).limit(1))
+    if last and last > now - timedelta(seconds=60):
+        return
+    # Replace earlier tokens only if sending and the transaction both succeed.
+    db.execute(delete(EmailToken).where(EmailToken.user_id == user.id, EmailToken.purpose == purpose))
+    token = secrets.token_urlsafe(32)
+    db.add(EmailToken(token_hash=token_hash(token), user_id=user.id, purpose=purpose, created_at=now,
+                      expires_at=now + (timedelta(hours=24) if purpose == 'verify' else timedelta(minutes=30))))
+    db.flush()
+    send_auth_email(settings, user.email, purpose, token, language)
+
+def consume_email_token(db, token, purpose):
+    now = utc_now()
+    digest = token_hash(token)
+    record = db.get(EmailToken, digest)
+    if not record or record.purpose != purpose or record.used_at is not None or record.expires_at <= now:
+        error(400, 'INVALID_TOKEN')
+    # Keep a consistent lock order (user, then token) with email issuance and
+    # login. This also serializes password resets with new session creation.
+    user = db.scalar(select(User).where(User.id == record.user_id).with_for_update())
+    if not user or user.is_disabled:
+        error(400, 'INVALID_TOKEN')
+    result = db.execute(update(EmailToken).where(EmailToken.token_hash == digest, EmailToken.purpose == purpose,
+                        EmailToken.used_at.is_(None), EmailToken.expires_at > now).values(used_at=now))
+    if result.rowcount != 1:
+        db.rollback()
+        error(400, 'INVALID_TOKEN')
+    return user
+
 @app.post('/api/auth/register', status_code=201)
-def register(data: Register, response: Response, db: Session = Depends(db_session)):
-    user = User(email=data.email, display_name=data.display_name, password_hash=hash_password(data.password))
+def register(data: Register, request: Request, db: Session = Depends(db_session)):
+    enforce_mail_rate(request)
+    if data.password != data.password_confirm:
+        error(422, 'PASSWORD_MISMATCH')
+    settings = mail_settings()
+    user = User(email=data.email, display_name=data.display_name, password_hash=hash_password(data.password),
+                language=data.language, email_verified=False)
     db.add(user)
     try:
+        db.flush()
+        issue_email_token(db, user, 'verify', data.language, settings)
         db.commit()
     except IntegrityError:
         db.rollback()
         error(409, 'EMAIL_TAKEN')
-    create_login(response, db, user)
-    return public_user(user)
+    except (OSError, smtplib.SMTPException, ValueError):
+        db.rollback()
+        logging.getLogger('benote.mail').warning('Verification email delivery failed')
+        error(503, 'MAIL_UNAVAILABLE')
+    return {'verification_required': True}
 
 @app.post('/api/auth/login')
 def login(data: Login, response: Response, db: Session = Depends(db_session)):
-    user = db.scalar(select(User).where(User.email == data.email.strip().lower()))
+    # Serialize password verification and session creation with password resets.
+    # Otherwise an old-password login could create a session after a reset has
+    # already removed all previous sessions.
+    user = db.scalar(select(User).where(User.email == data.email.strip().lower()).with_for_update())
     if not user or user.is_disabled or not verify_password(data.password, user.password_hash):
         error(401, 'INVALID_CREDENTIALS')
+    if not user.email_verified:
+        error(403, 'EMAIL_NOT_VERIFIED')
     create_login(response, db, user)
     return public_user(user)
+
+def send_requested_auth_email(email, purpose, language, settings):
+    # Do lookup and delivery after sending the same response for every address;
+    # waiting for SMTP only for existing accounts would reveal account status.
+    with SessionLocal() as db:
+        try:
+            user = db.scalar(select(User).where(User.email == email).with_for_update())
+            eligible = user and not user.is_disabled and (not user.email_verified if purpose == 'verify' else user.email_verified)
+            if eligible:
+                issue_email_token(db, user, purpose, language, settings)
+                db.commit()
+        except Exception:
+            db.rollback()
+            logging.getLogger('benote.mail').warning('Authentication email delivery failed')
+
+@app.post('/api/auth/resend-verification')
+def resend_verification(data: EmailRequest, request: Request, background_tasks: BackgroundTasks):
+    enforce_mail_rate(request)
+    settings = mail_settings()
+    background_tasks.add_task(send_requested_auth_email, data.email, 'verify', data.language, settings)
+    return {'ok': True}
+
+@app.post('/api/auth/verify-email')
+def verify_email(data: TokenRequest, db: Session = Depends(db_session)):
+    user = consume_email_token(db, data.token, 'verify')
+    user.email_verified = True
+    db.commit()
+    return {'ok': True}
+
+@app.post('/api/auth/forgot-password')
+def forgot_password(data: EmailRequest, request: Request, background_tasks: BackgroundTasks):
+    enforce_mail_rate(request)
+    settings = mail_settings()
+    background_tasks.add_task(send_requested_auth_email, data.email, 'reset', data.language, settings)
+    return {'ok': True}
+
+@app.post('/api/auth/reset-password')
+def reset_password(data: ResetPassword, db: Session = Depends(db_session)):
+    if data.password != data.password_confirm:
+        error(422, 'PASSWORD_MISMATCH')
+    user = consume_email_token(db, data.token, 'reset')
+    user.password_hash = hash_password(data.password)
+    db.execute(delete(LoginSession).where(LoginSession.user_id == user.id))
+    db.commit()
+    return {'ok': True}
 
 @app.get('/api/auth/me')
 def me(user: User = Depends(require_user)):

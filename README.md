@@ -2,8 +2,9 @@
 
 手机优先的中英文信息交流平台，使用 Vue、FastAPI 和 MySQL。支持图文发布、联系方式保护、互动和内容管理。
 
-- [Ubuntu 部署指南](deploy/README.md)：连接已有 MySQL，并通过现有 Nginx 网站的 `/benote/` 子路径提供服务。
-- [部署后功能测试清单](deploy/TESTING.md)：按照步骤逐项检查功能、权限和数据持久化。
+- [Ubuntu 部署指南](deploy/README.md)：连接已有 MySQL，并通过现有 Nginx 提供服务；[主域名根路径部署](deploy/ROOT-DOMAIN.md)另有说明。
+- [邮箱验证与密码找回部署](deploy/EMAIL.md)：配置 SMTP 并安全升级已有数据库。
+- [正式站点功能测试清单](deploy/TESTING-ROOT.md)：逐项检查根路径网站的功能、权限和数据持久化；子路径部署可参考[通用清单](deploy/TESTING.md)。
 - [后端开发说明](backend/README.md)
 - [前端开发说明](frontend/README.md)
 

@@ -17,20 +17,42 @@ if not os.environ.get('DATABASE_URL'):
     os.environ['DATABASE_URL'] = f'sqlite:///{Path(tempfile.gettempdir()) / f"benote-test-{uuid.uuid4().hex}.db"}'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as app_module
-from app import AdminAction, Base, Comment, LoginSession, Post, PostImage, PostLike, Report, SessionLocal, User, app, engine
+from app import AdminAction, Base, Comment, EmailToken, LoginSession, Post, PostImage, PostLike, Report, SessionLocal, User, app, engine
 
 @pytest.fixture
 def clients(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, 'UPLOAD_DIR', tmp_path / 'uploads')
+    monkeypatch.setattr(app_module, 'mail_settings', lambda: {})
+    outbox = []
+    monkeypatch.setattr(app_module, 'send_auth_email', lambda settings, email, purpose, token, language: outbox.append((email, purpose, token)))
+    app_module._mail_rate_events.clear()
+
+    class VerifiedClient(TestClient):
+        # Existing product tests begin with an already verified signed-in user.
+        # Email verification itself is exercised separately in test_email_auth.py.
+        def post(self, url, **kwargs):
+            if url != '/api/auth/register':
+                return super().post(url, **kwargs)
+            account = dict(kwargs['json'])
+            account.setdefault('password_confirm', account['password'])
+            kwargs['json'] = account
+            response = super().post(url, **kwargs)
+            if response.status_code == 201:
+                token = next(token for email, purpose, token in reversed(outbox) if email == account['email'].strip().lower() and purpose == 'verify')
+                assert super().post('/api/auth/verify-email', json={'token': token}).status_code == 200
+                assert super().post('/api/auth/login', json={'email': account['email'], 'password': account['password']}).status_code == 200
+            return response
+
     Base.metadata.create_all(engine)
     suffix = uuid.uuid4().hex
-    with TestClient(app) as owner, TestClient(app) as visitor:
+    with VerifiedClient(app) as owner, VerifiedClient(app) as visitor:
         yield owner, visitor, suffix
     # Remove only accounts and rows created by this test, never existing data.
     with SessionLocal() as db:
         ids = db.scalars(select(User.id).where(User.email.like(f'%@{suffix}.example'))).all()
         if ids:
             db.execute(delete(LoginSession).where(LoginSession.user_id.in_(ids)))
+            db.execute(delete(EmailToken).where(EmailToken.user_id.in_(ids)))
             post_ids = select(Post.id).where(Post.user_id.in_(ids))
             db.execute(delete(AdminAction).where(AdminAction.admin_id.in_(ids)))
             db.execute(delete(Report).where((Report.user_id.in_(ids)) | (Report.post_id.in_(post_ids))))
@@ -250,7 +272,8 @@ def test_interactions_moderation_and_language(clients):
     owner, visitor, suffix = clients
     owner_data = {'email': f'owner@{suffix}.example', 'password': 'strong-password', 'display_name': 'Owner'}
     visitor_data = {'email': f'visitor@{suffix}.example', 'password': 'strong-password', 'display_name': 'Visitor'}
-    assert owner.post('/api/auth/register', json=owner_data).json()['language'] is None
+    assert owner.post('/api/auth/register', json=owner_data).json()['verification_required'] is True
+    assert owner.get('/api/auth/me').json()['language'] == 'zh'
     post = owner.post('/api/posts', json={'title': 'title', 'body': 'body', 'phone': 'private'}).json()
     pid = post['id']
     assert visitor.post(f'/api/posts/{pid}/like', json={}).status_code == 401
@@ -305,5 +328,5 @@ def test_upgrade_existing_schema_twice_preserves_data(tmp_path):
         subprocess.run([sys.executable, script], env=env, check=True, capture_output=True, text=True)
     with old.connect() as db:
         assert db.execute(text('SELECT title, is_hidden, is_deleted FROM posts')).one() == ('Old title', 0, 0)
-        assert db.execute(text('SELECT language, is_admin, is_disabled FROM users')).one() == (None, 0, 0)
+        assert db.execute(text('SELECT language, is_admin, is_disabled, email_verified FROM users')).one() == (None, 0, 0, 1)
     old.dispose()

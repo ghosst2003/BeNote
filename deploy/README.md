@@ -78,12 +78,12 @@ sudo install -m 600 /srv/benote/app/deploy/benote.env.example /etc/benote/benote
 sudo nano /etc/benote/benote.env
 ```
 
-将 `DATABASE_URL` 中的用户名、密码、地址及库名改为实际值，保留 `UPLOAD_DIR='/var/lib/benote/uploads'` 和 HTTPS 所需的 `COOKIE_SECURE='true'`。如果用户名或密码包含 `@`、`:`、`/`、`%` 等特殊字符，**先对用户名/密码分别做 URL 编码**，不要对整条 URL 编码；例如密码中的 `@` 写成 `%40`。避免把真实密码放在 shell 命令行或聊天中。此文件被 systemd 读取，权限保持 600。
+将 `DATABASE_URL` 中的用户名、密码、地址及库名改为实际值，保留 `UPLOAD_DIR='/var/lib/benote/uploads'` 和 HTTPS 所需的 `COOKIE_SECURE='true'`。如果用户名或密码包含 `@`、`:`、`/`、`%` 等特殊字符，**先对用户名/密码分别做 URL 编码**，不要对整条 URL 编码；例如密码中的 `@` 写成 `%40`。避免把真实密码放在 shell 命令行或聊天中。此文件被 systemd 读取，权限保持 600。注册邮箱验证及密码找回还需要配置 SMTP，见[邮箱部署说明](EMAIL.md)。
 
-初始化新库或升级已有 BeNote 库前，先确认 `DATABASE_URL` 所指的库。已有数据时必须先按第七节备份数据库和图片。初始化脚本只补建表、增加缺少的列，不删除已有帖子；不要并发执行。MySQL DDL 可能逐条自动提交，异常中断后修复原因并重试，不能当作事务整体回滚。
+初始化新库或升级已有 BeNote 库前，先确认 `DATABASE_URL` 所指的库。已有数据时必须先按第七节备份数据库和图片。初始化脚本只补建表、增加缺少的列，不删除已有帖子；不要并发执行。MySQL DDL 可能逐条自动提交，异常中断后修复原因并重试，不能当作事务整体回滚。下面使用 [systemd-run](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html) 以服务账号运行，并由 systemd 读取环境文件，避免 shell 展开凭据。
 
 ```bash
-sudo sh -c 'set -a; . /etc/benote/benote.env; set +a; cd /srv/benote/app/backend; exec sudo -u benote --preserve-env=DATABASE_URL,UPLOAD_DIR,COOKIE_SECURE .venv/bin/python init_db.py'
+sudo systemd-run --wait --pipe --uid=benote --property=EnvironmentFile=/etc/benote/benote.env --working-directory=/srv/benote/app/backend /srv/benote/app/backend/.venv/bin/python init_db.py
 ```
 
 初始化完成后，可用 MySQL 管理账号收回日常运行不需要的结构修改权限，只保留 `SELECT`、`INSERT`、`UPDATE`、`DELETE`：
@@ -144,10 +144,10 @@ curl -fsS http://127.0.0.1:8000/api/posts
 
 ## 六、创建管理员
 
-先从网站界面注册一个由你自己控制的普通账号。然后在服务器上运行下面命令，按提示输入该账号的**邮箱**；脚本只给已有账号授权，不创建默认密码，不需要输入密码：
+先从网站界面注册一个由你自己控制的账号，并完成邮件验证。然后在服务器上运行下面命令，按提示输入该账号的**邮箱**；脚本只给已有账号授权，不创建默认密码，不需要输入密码：
 
 ```bash
-sudo sh -c 'set -a; . /etc/benote/benote.env; set +a; cd /srv/benote/app/backend; exec sudo -u benote --preserve-env=DATABASE_URL,UPLOAD_DIR,COOKIE_SECURE .venv/bin/python set_admin.py'
+sudo systemd-run --wait --pty --uid=benote --property=EnvironmentFile=/etc/benote/benote.env --working-directory=/srv/benote/app/backend /srv/benote/app/backend/.venv/bin/python set_admin.py
 ```
 
 授权后用该账号登录，从“我的”进入管理后台。生产管理员账号应由可信人员持有；在测试清单中使用单独的普通账号验证权限隔离。
@@ -187,4 +187,4 @@ sudo find "$restore_dir/uploads" -maxdepth 1 -type f | head
 
 ## 八、当前上线边界
 
-当前版本可用于小范围部署和逐项验收；登录/注册尚无速率限制或邮箱验证，管理端提供基础内容与账号审核，备份不会自动运行。对外开放前，请结合实际流量增加登录及注册网关限速、告警、资源配额，配置并验证数据库和图片的定期备份，并评估内容审核、隐私政策、服务条款以及必要的安全加固。系统没有承诺防止用户在正文或图片中自行公开联系方式。流量上升后，还需要结合实际负载评估分页、容量和扩容。
+当前版本可用于小范围部署和逐项验收；邮箱验证与密码找回需要正确配置 SMTP，管理端提供基础内容与账号审核，备份不会自动运行。对外开放前，请结合实际流量增加登录及注册网关限速、告警、资源配额，配置并验证数据库和图片的定期备份，并评估内容审核、隐私政策、服务条款以及必要的安全加固。系统没有承诺防止用户在正文或图片中自行公开联系方式。流量上升后，还需要结合实际负载评估分页、容量和扩容。

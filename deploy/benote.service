@@ -8,7 +8,7 @@ User=benote
 Group=benote
 WorkingDirectory=/srv/benote/app/backend
 EnvironmentFile=/etc/benote/benote.env
-ExecStart=/srv/benote/app/backend/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000
+ExecStart=/srv/benote/app/backend/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true

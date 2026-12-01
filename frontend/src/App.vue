@@ -9,6 +9,7 @@ const messages = {
     loading:'正在加载…', loadError:'加载失败，请检查服务连接后重试。', retry:'重试', empty:'还没有内容，来发布第一条吧。', back:'返回', contact:'联系方式', contactHint:'登录后查看发布者的联系方式。', loginToSee:'登录查看', noContact:'发布者没有提供联系方式。', phone:'手机号码', whatsapp:'WhatsApp 号码', telegram:'Telegram 号码或用户名', price:'价格', currency:'币种',
     createEyebrow:'分享你的信息', composeTitle:'发布内容', composeIntro:'分享生活、闲置好物或其他信息。', typeLabel:'发布类型', titleLabel:'标题', titlePlaceholder:'给内容起个标题', contentLabel:'正文', contentPlaceholder:'描述你想分享的内容', contactLabel:'联系方式（选填）', contactPrivate:'联系方式仅登录用户可查看。标题、正文和图片对所有访客公开，请只在下方填写联系方式。', phoneHint:'例如 +86 138 0000 0000', whatsappHint:'例如 +44 7700 900000', telegramHint:'例如 @username 或 +44 7700 900000', photos:'添加图片', photoHelp:'支持 JPG、PNG、WebP 图片，可选择多张。', addPhoto:'选择图片', removePhoto:'移除图片', invalidPhoto:'图片无效，请选择 JPG、PNG 或 WebP 图片。', photoAlt:'图片', swipePhotos:'左右滑动查看全部图片', publish:'发布', publishing:'正在发布…', publishMissing:'请填写标题和正文。', invalidPrice:'请输入有效的非负价格。', publishError:'发布失败，请检查输入或稍后重试。',
     profileEyebrow:'你的空间', profileTitle:'我的', welcome:'欢迎来到 BeNote', welcomeText:'登录后发布内容并查看联系方式。', login:'登录', register:'注册', logout:'退出登录', email:'邮箱', password:'密码', passwordHint:'注册密码至少 8 个字符。', displayName:'昵称', authLogin:'登录账号', authRegister:'创建账号', authError:'操作失败，请检查输入或稍后重试。', invalidCredentials:'邮箱或密码不正确。', emailTaken:'这个邮箱已经注册。', validationError:'请检查输入内容是否符合要求。', loginRequired:'请先登录后发布。', settings:'偏好设置', languageHint:'选择你喜欢的语言', about:'关于 BeNote', aboutText:'在这里分享信息，发现生活中的好物。',
+    confirmPassword:'再次输入密码', passwordMismatch:'两次输入的密码不一致，请重新输入。', forgotPassword:'忘记密码？', resetRequestTitle:'找回密码', resetRequestHelp:'填写注册邮箱，我们会发送重置密码的链接。', sendReset:'发送重置链接', resetSent:'如果邮箱已注册，重置邮件将发送到该邮箱。请检查收件箱和垃圾邮件。', resetTitle:'设置新密码', resetHelp:'请输入新密码，完成后请重新登录。', newPassword:'新密码', resetSubmit:'重置密码', resetSuccess:'密码已重置，请使用新密码登录。', invalidToken:'链接无效或已过期，请重新申请。', verifyTitle:'验证邮箱', verifyHelp:'请确认你要验证这个邮箱。', verifyButton:'确认验证邮箱', verifySuccess:'邮箱验证成功，现在可以登录。', verifyPendingTitle:'请验证你的邮箱', verifyPending:'验证邮件已发送，请点击邮件中的链接完成验证后再登录。', emailNotVerified:'该邮箱尚未验证，请查看验证邮件。', resendVerification:'重新发送验证邮件', resendSent:'如果该邮箱需要验证，验证邮件将发送到该邮箱。请检查收件箱和垃圾邮件。', mailUnavailable:'邮件服务暂不可用，请稍后重试。', backToLogin:'返回登录', sending:'正在处理…', rateLimited:'请求过于频繁，请稍后再试。',
     like:'点赞', unlike:'取消点赞', comments:'评论', commentPlaceholder:'写下你的评论', commentSubmit:'发表评论', noComments:'还没有评论，来留下第一条吧。', report:'举报', reportReason:'请填写举报原因', reportSubmit:'提交举报', reportSent:'举报已提交。', deletePost:'删除', confirmDelete:'确定删除这条内容吗？删除后无法恢复。', actionError:'操作失败，请检查网络后重试。', languageError:'语言设置保存失败，请重试。', adminPanel:'管理后台', hiddenPost:'已被管理员隐藏',
     share:'分享', shareCopied:'链接已复制，可以分享给朋友。', shareManual:'复制下方链接分享给朋友：', myPosts:'我的发布', myPostsEmpty:'你还没有发布内容，来分享第一条吧。', myPostsLogin:'登录后查看你发布的内容。', myPostsError:'无法加载你的发布，请检查服务连接后重试。', createFirst:'去发布', noPrice:'价格面议', errorAuth:'登录已失效，请重新登录。', details:'查看详情', close:'关闭', author:'发布者', optional:'选填',
   },
@@ -18,6 +19,7 @@ const messages = {
     loading:'Loading…', loadError:'Could not load posts. Check your connection and try again.', retry:'Try again', empty:'No posts yet. Be the first to share.', back:'Back', contact:'Contact details', contactHint:'Log in to see the author’s contact details.', loginToSee:'Log in to view', noContact:'The author has not provided contact details.', phone:'Phone number', whatsapp:'WhatsApp number', telegram:'Telegram number or username', price:'Price', currency:'Currency',
     createEyebrow:'SHARE WITH THE COMMUNITY', composeTitle:'Create a post', composeIntro:'Share a story, a pre-loved item, or other information.', typeLabel:'Post type', titleLabel:'Title', titlePlaceholder:'Give your post a title', contentLabel:'Description', contentPlaceholder:'Describe what you want to share', contactLabel:'Contact details (optional)', contactPrivate:'Only logged-in users can see these contact details. Your title, description and photos are public, so enter contact details only in the fields below.', phoneHint:'For example +44 7700 900000', whatsappHint:'For example +44 7700 900000', telegramHint:'For example @username or +44 7700 900000', photos:'Add photos', photoHelp:'Choose JPG, PNG or WebP images. You can select multiple photos.', addPhoto:'Choose photos', removePhoto:'Remove photo', invalidPhoto:'Invalid photo. Please choose JPG, PNG or WebP images.', photoAlt:'Photo', swipePhotos:'Swipe to see all photos', publish:'Publish', publishing:'Publishing…', publishMissing:'Please add a title and description.', invalidPrice:'Enter a valid non-negative price.', publishError:'Could not publish. Check your input or try again.',
     profileEyebrow:'YOUR SPACE', profileTitle:'Me', welcome:'Welcome to BeNote', welcomeText:'Log in to post and view contact details.', login:'Log in', register:'Sign up', logout:'Log out', email:'Email', password:'Password', passwordHint:'Use at least 8 characters when signing up.', displayName:'Display name', authLogin:'Log in', authRegister:'Create an account', authError:'Could not complete the request. Check your details or try again.', invalidCredentials:'Incorrect email or password.', emailTaken:'This email is already registered.', validationError:'Please check that your input meets the requirements.', loginRequired:'Please log in to publish.', settings:'Preferences', languageHint:'Choose your preferred language', about:'About BeNote', aboutText:'Share information and discover useful things here.',
+    confirmPassword:'Confirm password', passwordMismatch:'The passwords do not match. Please try again.', forgotPassword:'Forgot password?', resetRequestTitle:'Reset your password', resetRequestHelp:'Enter your account email and we will send a password reset link.', sendReset:'Send reset link', resetSent:'If the email is registered, a reset link will be sent. Check your inbox and spam folder.', resetTitle:'Choose a new password', resetHelp:'Enter a new password, then log in again.', newPassword:'New password', resetSubmit:'Reset password', resetSuccess:'Your password has been reset. Please log in with the new password.', invalidToken:'This link is invalid or has expired. Please request a new one.', verifyTitle:'Verify your email', verifyHelp:'Confirm that you want to verify this email address.', verifyButton:'Verify email', verifySuccess:'Your email is verified. You can now log in.', verifyPendingTitle:'Check your email', verifyPending:'We sent a verification email. Follow its link to verify your email before logging in.', emailNotVerified:'This email has not been verified. Please check your verification email.', resendVerification:'Resend verification email', resendSent:'If this email needs verification, a message will be sent. Check your inbox and spam folder.', mailUnavailable:'The email service is temporarily unavailable. Please try again later.', backToLogin:'Back to login', sending:'Please wait…', rateLimited:'Too many requests. Please try again later.',
     like:'Like', unlike:'Unlike', comments:'Comments', commentPlaceholder:'Write a comment', commentSubmit:'Post comment', noComments:'No comments yet. Be the first to comment.', report:'Report', reportReason:'Why are you reporting this post?', reportSubmit:'Submit report', reportSent:'Report submitted.', deletePost:'Delete', confirmDelete:'Delete this post? This cannot be undone.', actionError:'The request failed. Check your connection and try again.', languageError:'Could not save your language. Please try again.', adminPanel:'Administration', hiddenPost:'Hidden by an administrator',
     share:'Share', shareCopied:'Link copied. Share it with a friend.', shareManual:'Copy this link to share:', myPosts:'My posts', myPostsEmpty:'You haven’t posted anything yet. Share your first post.', myPostsLogin:'Log in to see your posts.', myPostsError:'Could not load your posts. Check your connection and try again.', createFirst:'Create a post', noPrice:'Price on request', errorAuth:'Your session has expired. Please log in again.', details:'View details', close:'Close', author:'Author', optional:'Optional',
   },
@@ -32,16 +34,25 @@ watch(language, value => {
   try { localStorage.setItem('benote-language', value) } catch { /* still usable without storage */ }
 }, { immediate: true })
 
-const initialPostId = new URL(location.href).searchParams.get('post')
+const initialUrl = new URL(location.href)
+const actionParams = new URLSearchParams(initialUrl.hash.slice(1))
+const initialVerifyToken = actionParams.get('verify_email')
+const initialResetToken = actionParams.get('reset_password')
+const initialAction = actionParams.has('verify_email') ? 'verify' : actionParams.has('reset_password') ? 'reset' : null
+// Keep mail tokens out of the visible URL, browser history and share links.
+if (initialAction) { initialUrl.hash = ''; history.replaceState(history.state, '', initialUrl.pathname + initialUrl.search) }
+const initialPostId = initialUrl.searchParams.get('post')
 const deepLinkId = /^\d+$/.test(initialPostId || '') ? initialPostId : null
-const view = ref(deepLinkId ? 'detail' : 'home'), selected = ref(null), posts = ref([])
+const view = ref(initialAction ? 'auth' : deepLinkId ? 'detail' : 'home'), selected = ref(null), posts = ref([])
 const detailState = ref('loading'), shareMessage = ref(''), shareLink = ref('')
 let detailRequest = 0
 let navigationDepth = 0
 const user = ref(null), authReady = ref(false), busy = ref(false), feedState = ref('loading'), notice = ref('')
 const myPosts = ref([]), myPostsState = ref('loading')
 let myPostsRequest = 0
-const authMode = ref('login'), returnView = ref('me'), email = ref(''), password = ref(''), displayName = ref('')
+const authMode = ref(initialAction || 'login'), returnView = ref('me'), email = ref(''), password = ref(''), passwordConfirm = ref(''), displayName = ref('')
+const actionToken = ref(initialVerifyToken || initialResetToken || '')
+if (initialAction && !actionToken.value) notice.value = 'invalidToken'
 const title = ref(''), body = ref(''), photos = ref([])
 const phone = ref(''), whatsapp = ref(''), telegram = ref('')
 const comments = ref([]), commentsState = ref('loading'), commentBody = ref(''), reportReason = ref(''), showReport = ref(false), actionBusy = ref(false), languageBusy = ref(false)
@@ -133,6 +144,18 @@ function handleBack(event) {
   else ++detailRequest
   window.scrollTo({ top: 0 })
 }
+function handleAuthFragment() {
+  const url = new URL(location.href), params = new URLSearchParams(url.hash.slice(1))
+  const mode = params.has('verify_email') ? 'verify' : params.has('reset_password') ? 'reset' : null
+  if (!mode) return
+  actionToken.value = params.get(mode === 'verify' ? 'verify_email' : 'reset_password') || ''
+  url.hash = ''
+  navigationDepth = 0
+  history.replaceState({view:'auth', depth:0}, '', url.pathname + url.search)
+  setAuthMode(mode); returnView.value = 'me'; view.value = 'auth'
+  if (!actionToken.value) notice.value = 'invalidToken'
+  window.scrollTo({top:0})
+}
 async function sharePost() {
   if (!selected.value?.id) return
   const url = new URL(urlFor('detail', selected.value.id), location.origin).href
@@ -149,25 +172,65 @@ async function sharePost() {
     shareLink.value = url
   }
 }
-function goAuth(from) { returnView.value = from; authMode.value = 'login'; navigate('auth') }
+function setAuthMode(mode) { authMode.value = mode; notice.value = ''; password.value = ''; passwordConfirm.value = '' }
+function goAuth(from) { returnView.value = from; setAuthMode('login'); navigate('auth') }
+function authFailure(error) {
+  return ({ INVALID_CREDENTIALS:'invalidCredentials', EMAIL_TAKEN:'emailTaken', EMAIL_NOT_VERIFIED:'emailNotVerified', INVALID_TOKEN:'invalidToken', PASSWORD_MISMATCH:'passwordMismatch', VALIDATION_ERROR:'validationError', MAIL_UNAVAILABLE:'mailUnavailable', RATE_LIMITED:'rateLimited' })[error.code] || (error.status === 429 ? 'rateLimited' : 'authError')
+}
 async function submitAuth() {
-  notice.value = ''; busy.value = true
+  if (busy.value) return
+  notice.value = ''
+  if (authMode.value === 'register' && password.value !== passwordConfirm.value) { notice.value = 'passwordMismatch'; return }
+  busy.value = true
   try {
     const data = { email: email.value.trim(), password: password.value }
-    if (authMode.value === 'register') data.display_name = displayName.value.trim()
-    user.value = await api(`/auth/${authMode.value}`, { method: 'POST', body: JSON.stringify(data) })
+    if (authMode.value === 'register') {
+      data.display_name = displayName.value.trim(); data.password_confirm = passwordConfirm.value; data.language = language.value
+      const result = await api('/auth/register', { method:'POST', body:JSON.stringify(data) })
+      if (!result?.verification_required) throw new Error('Unexpected registration response')
+      setAuthMode('pending'); return
+    }
+    user.value = await api('/auth/login', { method: 'POST', body: JSON.stringify(data) })
     let languageFailed = false
     if (!user.value.language) {
       // Accounts without a preference inherit this device's language.
       try { user.value = await api('/auth/me', { method:'PATCH', body:JSON.stringify({language:language.value}) }) } catch { languageFailed = true }
     } else applyAccountLanguage(user.value)
-    password.value = ''
+    password.value = ''; passwordConfirm.value = ''
     const destination = returnView.value
     navigate(destination)
     if (languageFailed) notice.value = 'languageError'
     if (destination === 'detail' && selected.value) await openPost(selected.value, false)
     await loadPosts()
-  } catch (error) { notice.value = ({ INVALID_CREDENTIALS: 'invalidCredentials', EMAIL_TAKEN: 'emailTaken', VALIDATION_ERROR: 'validationError' })[error.code] || 'authError' } finally { busy.value = false }
+  } catch (error) { notice.value = authFailure(error) } finally { busy.value = false }
+}
+async function sendEmailLink(kind) {
+  if (busy.value) return
+  notice.value = ''; busy.value = true
+  try {
+    await api(`/auth/${kind === 'reset' ? 'forgot-password' : 'resend-verification'}`, { method:'POST', body:JSON.stringify({ email:email.value.trim(), language:language.value }) })
+    notice.value = kind === 'reset' ? 'resetSent' : 'resendSent'
+  } catch (error) { notice.value = authFailure(error) } finally { busy.value = false }
+}
+async function verifyEmail() {
+  if (busy.value || !actionToken.value) return
+  notice.value = ''; busy.value = true
+  try {
+    await api('/auth/verify-email', { method:'POST', body:JSON.stringify({token:actionToken.value}) })
+    actionToken.value = ''; setAuthMode('login'); notice.value = 'verifySuccess'
+  } catch (error) { notice.value = authFailure(error) } finally { busy.value = false }
+}
+async function resetPassword() {
+  if (busy.value || !actionToken.value) return
+  notice.value = ''
+  if (password.value !== passwordConfirm.value) { notice.value = 'passwordMismatch'; return }
+  busy.value = true
+  try {
+    await api('/auth/reset-password', { method:'POST', body:JSON.stringify({token:actionToken.value,password:password.value,password_confirm:passwordConfirm.value}) })
+    actionToken.value = ''; setAuthMode('login'); notice.value = 'resetSuccess'
+    // Resetting a password may revoke the current browser's session.
+    await refreshUser()
+  } catch (error) { notice.value = authFailure(error) } finally { busy.value = false }
 }
 async function logout() {
   busy.value = true; notice.value = ''
@@ -265,10 +328,11 @@ function historyBack() {
   if (navigationDepth > 0) history.back()
   else navigate('home')
 }
-history.replaceState({ view: deepLinkId ? 'detail' : 'home', postId: deepLinkId, depth: 0 }, '')
+history.replaceState({ view: initialAction ? 'auth' : deepLinkId ? 'detail' : 'home', postId: deepLinkId, depth: 0 }, '')
 window.addEventListener('popstate', handleBack)
+window.addEventListener('hashchange', handleAuthFragment)
 onMounted(async () => { await refreshUser(); if (deepLinkId && view.value === 'detail') openPost({ id: deepLinkId }, false); await loadPosts() })
-onUnmounted(() => { window.removeEventListener('popstate', handleBack); clearPhotos() })
+onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.removeEventListener('hashchange', handleAuthFragment); clearPhotos() })
 </script>
 
 <template>
@@ -282,7 +346,26 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); clearPho
     </div>
     <div v-else-if="view === 'detail'" class="page detail-page"><header class="sub-header"><button class="icon-button" @click="historyBack" :aria-label="t.back"><svg><use href="#i-arrow"/></svg></button><div v-if="detailState === 'ready'" class="detail-author"><span class="avatar sage">{{ (selected.author_name || '?').slice(0, 1) }}</span><span><strong>{{ selected.author_name }}</strong><small>{{ formatDate(selected.created_at) }}</small></span></div><button v-if="detailState === 'ready'" class="icon-button share-button" @click="sharePost" :aria-label="t.share"><svg><use href="#i-share"/></svg><span>{{ t.share }}</span></button></header><main><p v-if="detailState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="detailState === 'error'" class="status-text" role="alert">{{ t.loadError }} <button class="text-button" @click="openPost(selected, false)">{{ t.retry }}</button></div><template v-else><div v-if="selected.images?.length" class="gallery-wrap"><div class="detail-gallery" tabindex="0" :aria-label="t.swipePhotos"><img v-for="image in selected.images" :key="image.id" :src="imageUrl(image.url)" :alt="`${selected.title} · ${t.photoAlt}`"></div><span v-if="selected.images.length > 1" class="gallery-hint">{{ t.swipePhotos }} · {{ selected.images.length }}</span></div><article class="detail-copy"><p v-if="shareMessage" class="form-result" role="status">{{ t[shareMessage] }}</p><div v-if="shareLink" class="share-manual"><label for="share-url">{{ t.shareManual }}</label><input id="share-url" :value="shareLink" readonly @focus="$event.target.select()" @click="$event.target.select()"></div><h1>{{ selected.title }}</h1><p class="post-body">{{ selected.body }}</p><p v-if="selected.price != null" class="detail-price">{{ formatPrice(selected) }}</p><span class="post-date">{{ formatDate(selected.created_at) }}</span><section v-if="selected.has_contacts" class="contact-card"><h2>{{ t.contact }}</h2><template v-if="!authReady"><p>{{ t.loading }}</p></template><template v-else-if="!user"><p>{{ t.contactHint }}</p><button class="contact-login" @click="goAuth('detail')">{{ t.loginToSee }} ↗</button></template><template v-else><dl><template v-if="selected.phone"><dt>{{ t.phone }}</dt><dd>{{ selected.phone }}</dd></template><template v-if="selected.whatsapp"><dt>{{ t.whatsapp }}</dt><dd>{{ selected.whatsapp }}</dd></template><template v-if="selected.telegram"><dt>{{ t.telegram }}</dt><dd>{{ selected.telegram }}</dd></template></dl></template></section><div class="detail-actions"><button :class="{'is-liked': selected.liked}" :disabled="actionBusy" @click="toggleLike" :aria-label="selected.liked ? t.unlike : t.like">{{ selected.liked ? '♥' : '♡' }} {{ selected.like_count || 0 }} · {{ selected.liked ? t.unlike : t.like }}</button><button v-if="user?.id === selected.author_id" :disabled="actionBusy" @click="deletePost(selected)">{{ t.deletePost }}</button><button v-else @click="user ? showReport = !showReport : goAuth('detail')">{{ t.report }}</button></div><form v-if="showReport" class="community-form" @submit.prevent="submitReport"><label for="report-reason">{{ t.reportReason }}</label><textarea id="report-reason" v-model="reportReason" required maxlength="1000" rows="3"></textarea><button class="community-submit" :disabled="actionBusy">{{ t.reportSubmit }}</button></form><p v-if="notice" class="form-result" role="status">{{ t[notice] }}</p><section class="comment-area"><h2>{{ t.comments }} <span v-if="commentsState === 'ready'">{{ comments.length }}</span></h2><p v-if="commentsState === 'loading'">{{ t.loading }}</p><p v-else-if="commentsState === 'error'" role="alert">{{ t.loadError }} <button class="text-button" @click="loadComments()">{{ t.retry }}</button></p><p v-else-if="!comments.length">{{ t.noComments }}</p><div v-else class="comment-list"><article v-for="comment in comments" :key="comment.id" class="comment"><strong>{{ comment.author_name }}</strong><small>{{ formatDate(comment.created_at) }}</small><p>{{ comment.body }}</p></article></div><form v-if="user" class="community-form" @submit.prevent="addComment"><label for="comment-body">{{ t.commentPlaceholder }}</label><textarea id="comment-body" v-model="commentBody" required maxlength="2000" rows="3" :placeholder="t.commentPlaceholder"></textarea><button class="community-submit" :disabled="actionBusy">{{ t.commentSubmit }}</button></form><button v-else class="text-button" @click="goAuth('detail')">{{ t.login }} · {{ t.commentPlaceholder }}</button></section></article></template></main></div>
     <div v-else-if="view === 'create'" class="page inner-page"><header class="page-header compact-header"><h1>{{ t.composeTitle }}</h1></header><main class="compose-main"><p class="page-intro">{{ t.composeIntro }}</p><div v-if="authReady && !user" class="inline-notice">{{ t.loginRequired }} <button class="text-button" @click="goAuth('create')">{{ t.login }} ↗</button></div><form @submit.prevent="publish"><section class="form-panel photo-panel"><div class="photo-heading"><h2 class="form-section-title">{{ t.photos }} <span>({{ t.optional }})</span></h2><span>{{ photos.length }}</span></div><p class="photo-help">{{ t.photoHelp }}</p><div class="photo-picker"><div v-for="(photo, index) in photos" :key="photo.preview" class="photo-preview"><img :src="photo.preview" :alt="`${t.photoAlt} ${index + 1}`"><button type="button" :disabled="busy" :aria-label="`${t.removePhoto} ${index + 1}`" @click="removePhoto(index)">×</button></div><label class="upload-tile"><svg><use href="#i-plus"/></svg><strong>{{ t.addPhoto }}</strong><input class="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp" multiple :disabled="busy" @change="selectPhotos"></label></div></section><div class="form-panel"><label for="post-title">{{ t.titleLabel }}</label><input id="post-title" v-model="title" :placeholder="t.titlePlaceholder" maxlength="80" required><label for="post-content">{{ t.contentLabel }}</label><textarea id="post-content" v-model="body" :placeholder="t.contentPlaceholder" rows="7" maxlength="10000" required></textarea></div><section class="form-panel contact-panel"><h2 class="form-section-title">{{ t.contactLabel }}</h2><p class="contact-explanation">{{ t.contactPrivate }}</p><label for="phone">{{ t.phone }}</label><input id="phone" v-model="phone" type="tel" :placeholder="t.phoneHint" maxlength="100" autocomplete="tel"><label for="whatsapp">{{ t.whatsapp }}</label><input id="whatsapp" v-model="whatsapp" type="tel" :placeholder="t.whatsappHint" maxlength="100"><label for="telegram">{{ t.telegram }}</label><input id="telegram" v-model="telegram" type="text" :placeholder="t.telegramHint" maxlength="100"></section><button class="primary-button" type="submit" :disabled="busy || !authReady">{{ busy ? t.publishing : t.publish }}</button><p v-if="notice" class="form-result" role="alert">{{ t[notice] }}</p></form></main></div>
-    <div v-else-if="view === 'auth'" class="page inner-page"><header class="page-header"><div><p class="eyebrow">{{ t.profileEyebrow }}</p><h1>{{ authMode === 'login' ? t.authLogin : t.authRegister }}</h1></div><button class="text-button" @click="navigate(returnView)">{{ t.close }}</button></header><main class="compose-main"><div class="categories auth-tabs"><button :class="{active: authMode === 'login'}" @click="authMode = 'login'; notice = ''">{{ t.login }}</button><button :class="{active: authMode === 'register'}" @click="authMode = 'register'; notice = ''">{{ t.register }}</button></div><form @submit.prevent="submitAuth"><template v-if="authMode === 'register'"><label for="display-name">{{ t.displayName }}</label><input id="display-name" v-model="displayName" autocomplete="nickname" maxlength="80" required></template><label for="email">{{ t.email }}</label><input id="email" v-model="email" type="email" autocomplete="email" required><label for="password">{{ t.password }}</label><input id="password" v-model="password" type="password" :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'" :minlength="authMode === 'register' ? 8 : undefined" maxlength="128" required><p v-if="authMode === 'register'" class="field-hint">{{ t.passwordHint }}</p><button class="primary-button" :disabled="busy" type="submit">{{ authMode === 'login' ? t.login : t.register }}</button><p v-if="notice" class="form-result" role="alert">{{ t[notice] }}</p></form></main></div>
+    <div v-else-if="view === 'auth'" class="page inner-page">
+      <header class="page-header"><div><p class="eyebrow">{{ t.profileEyebrow }}</p><h1>{{ ({login:t.authLogin, register:t.authRegister, pending:t.verifyPendingTitle, resend:t.verifyTitle, forgot:t.resetRequestTitle, verify:t.verifyTitle, reset:t.resetTitle})[authMode] }}</h1></div><button class="text-button" @click="navigate(returnView)">{{ t.close }}</button></header>
+      <main class="compose-main auth-main">
+        <div v-if="authMode === 'login' || authMode === 'register'" class="categories auth-tabs"><button :class="{active: authMode === 'login'}" :disabled="busy" @click="setAuthMode('login')">{{ t.login }}</button><button :class="{active: authMode === 'register'}" :disabled="busy" @click="setAuthMode('register')">{{ t.register }}</button></div>
+        <form v-if="authMode === 'login' || authMode === 'register'" @submit.prevent="submitAuth">
+          <template v-if="authMode === 'register'"><label for="display-name">{{ t.displayName }}</label><input id="display-name" v-model="displayName" autocomplete="nickname" maxlength="80" required></template>
+          <label for="email">{{ t.email }}</label><input id="email" v-model="email" type="email" autocomplete="email" maxlength="254" required>
+          <label for="password">{{ t.password }}</label><input id="password" v-model="password" type="password" :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'" :minlength="authMode === 'register' ? 8 : undefined" maxlength="128" required>
+          <template v-if="authMode === 'register'"><p class="field-hint">{{ t.passwordHint }}</p><label for="confirm-password">{{ t.confirmPassword }}</label><input id="confirm-password" v-model="passwordConfirm" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></template>
+          <button v-if="authMode === 'login'" type="button" class="text-button auth-forgot" :disabled="busy" @click="setAuthMode('forgot')">{{ t.forgotPassword }}</button>
+          <button class="primary-button" :disabled="busy" type="submit">{{ busy ? t.sending : authMode === 'login' ? t.login : t.register }}</button>
+          <button v-if="notice === 'emailNotVerified'" type="button" class="text-button" :disabled="busy" @click="sendEmailLink('verify')">{{ t.resendVerification }}</button>
+        </form>
+        <section v-else-if="authMode === 'pending'" class="auth-message"><p>{{ t.verifyPending }}</p><p class="auth-email">{{ email }}</p><button class="primary-button" :disabled="busy" @click="sendEmailLink('verify')">{{ busy ? t.sending : t.resendVerification }}</button><button class="text-button" :disabled="busy" @click="setAuthMode('login')">{{ t.backToLogin }}</button></section>
+        <form v-else-if="authMode === 'forgot' || authMode === 'resend'" @submit.prevent="sendEmailLink(authMode === 'forgot' ? 'reset' : 'verify')"><p class="auth-intro">{{ authMode === 'forgot' ? t.resetRequestHelp : t.verifyPending }}</p><label for="recovery-email">{{ t.email }}</label><input id="recovery-email" v-model="email" type="email" autocomplete="email" maxlength="254" required><button class="primary-button" :disabled="busy" type="submit">{{ busy ? t.sending : authMode === 'forgot' ? t.sendReset : t.resendVerification }}</button><button type="button" class="text-button" :disabled="busy" @click="setAuthMode('login')">{{ t.backToLogin }}</button></form>
+        <section v-else-if="authMode === 'verify'" class="auth-message"><p>{{ t.verifyHelp }}</p><button class="primary-button" :disabled="busy || !actionToken" @click="verifyEmail">{{ busy ? t.sending : t.verifyButton }}</button><button class="text-button" :disabled="busy" @click="setAuthMode('resend')">{{ t.resendVerification }}</button><button class="text-button" :disabled="busy" @click="setAuthMode('login')">{{ t.backToLogin }}</button></section>
+        <form v-else-if="authMode === 'reset'" @submit.prevent="resetPassword"><p class="auth-intro">{{ t.resetHelp }}</p><label for="new-password">{{ t.newPassword }}</label><input id="new-password" v-model="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required><label for="reset-confirm">{{ t.confirmPassword }}</label><input id="reset-confirm" v-model="passwordConfirm" type="password" autocomplete="new-password" minlength="8" maxlength="128" required><button class="primary-button" :disabled="busy || !actionToken" type="submit">{{ busy ? t.sending : t.resetSubmit }}</button><button type="button" class="text-button" :disabled="busy" @click="setAuthMode('forgot')">{{ t.forgotPassword }}</button></form>
+        <p v-if="notice" class="form-result" :role="['verifySuccess','resetSuccess','resetSent','resendSent'].includes(notice) ? 'status' : 'alert'">{{ t[notice] }}</p>
+      </main>
+    </div>
     <AdminPanel v-else-if="view === 'admin' && user?.is_admin" :language="language" :api="api" :current-user="user" :image-url="imageUrl" @close="navigate('me')" />
     <div v-else class="page inner-page"><header class="page-header compact-header"><h1>{{ t.profileTitle }}</h1></header><main class="profile-main"><section class="welcome-card"><div class="profile-avatar">{{ user ? (user.display_name || '?').slice(0, 1) : 'b' }}<span v-if="!user">.</span></div><div class="profile-identity"><h2>{{ user ? user.display_name : t.welcome }}</h2><p>{{ user ? user.email : t.welcomeText }}</p><button v-if="!user" @click="goAuth('me')">{{ t.login }} / {{ t.register }}</button><button v-else @click="logout" :disabled="busy">{{ t.logout }}</button><small v-if="notice" role="alert">{{ t[notice] }}</small></div></section><section class="profile-section my-posts-section" aria-labelledby="my-posts-title"><h2 id="my-posts-title" class="profile-label">{{ t.myPosts }}</h2><p v-if="!authReady" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="!user" class="my-posts-message"><p>{{ t.myPostsLogin }}</p><button class="text-button" @click="goAuth('me')">{{ t.login }}</button></div><p v-else-if="myPostsState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="myPostsState === 'error'" class="my-posts-message" role="alert"><p>{{ t.myPostsError }}</p><button class="text-button" @click="loadMyPosts">{{ t.retry }}</button></div><div v-else-if="!myPosts.length" class="my-posts-message"><p>{{ t.myPostsEmpty }}</p><button class="text-button" @click="navigate('create')">{{ t.createFirst }}</button></div><div v-else class="post-grid"><article v-for="item in myPosts" :key="item.id" class="post-card"><button class="card-open" :disabled="item.is_hidden" @click="openPost(item)"><div v-if="item.images?.length && !item.is_hidden" class="card-image"><img :src="imageUrl(item.images[0].url)" :alt="`${item.title} · ${t.photoAlt}`" loading="lazy"></div><div v-else class="card-placeholder"><p class="card-preview">{{ item.body }}</p></div><div class="card-info"><h3>{{ item.title }}</h3><strong v-if="item.price != null" class="card-price">{{ formatPrice(item) }}</strong><div class="card-meta"><span>{{ formatDate(item.created_at) }}</span></div><small v-if="item.is_hidden">{{ t.hiddenPost }}</small></div></button><button class="delete-card" :disabled="actionBusy" @click="deletePost(item)">{{ t.deletePost }}</button></article></div></section><section class="profile-section"><p class="profile-label">{{ t.settings }}</p><div class="language-setting"><span class="menu-icon"><svg><use href="#i-globe"/></svg></span><div><strong>{{ t.language }}</strong><small>{{ t.languageHint }}</small></div><div class="language-toggle" :aria-label="t.language"><button :class="{ active: language === 'zh' }" :aria-pressed="language === 'zh'" @click="setLanguage('zh')" :disabled="languageBusy">中文</button><button :class="{ active: language === 'en' }" :aria-pressed="language === 'en'" @click="setLanguage('en')" :disabled="languageBusy">EN</button></div></div></section><p v-if="notice === 'languageError' || notice === 'errorAuth' || notice === 'actionError'" class="form-result" role="alert">{{ t[notice] }}</p><button v-if="user?.is_admin" class="menu-row admin-link" @click="navigate('admin')">{{ t.adminPanel }} →</button><section class="about"><strong>{{ t.about }}</strong><p>{{ t.aboutText }}</p></section></main></div>
     <nav class="bottom-nav" :aria-label="t.discover"><button @click="navigate('home')" :class="{active: view === 'home' || view === 'detail'}"><svg><use href="#i-home"/></svg><span>{{ t.home }}</span></button><button @click="navigate('create')" :class="{active: view === 'create'}"><span class="nav-create"><svg><use href="#i-plus"/></svg></span><span>{{ t.create }}</span></button><button @click="navigate('me')" :class="{active: view === 'me' || view === 'auth' || view === 'admin'}"><svg><use href="#i-user"/></svg><span>{{ t.me }}</span></button></nav>
