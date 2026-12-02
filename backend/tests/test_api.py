@@ -125,6 +125,29 @@ def test_register_login_and_validation(clients):
     response = owner.post('/api/posts', json={'title': '普通帖子', 'body': '内容', 'kind': 'post'})
     assert response.status_code == 201 and response.json()['phone'] is None
 
+def test_product_filter_applies_before_feed_limit(clients):
+    owner, visitor, suffix = clients
+    account = {'email': f'alice@{suffix}.example', 'password': 'strong-password', 'display_name': 'Alice'}
+    assert owner.post('/api/auth/register', json=account).status_code == 201
+    product = owner.post('/api/posts', json={
+        'title': 'Bicycle', 'body': 'For sale', 'kind': 'secondhand',
+        'price': '99.99', 'currency': 'EUR', 'phone': 'private-contact',
+    }).json()
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.email == account['email']))
+        db.add_all([Post(user_id=user.id, title=f'Post {i}', body='Body', kind='post') for i in range(101)])
+        db.add(Post(user_id=user.id, title='Hidden product', body='Body', kind='secondhand', is_hidden=True))
+        db.commit()
+
+    assert product['id'] not in [post['id'] for post in visitor.get('/api/posts').json()]
+    response = visitor.get('/api/posts', params={'kind': 'secondhand'})
+    assert response.status_code == 200
+    products = response.json()
+    assert [post['id'] for post in products] == [product['id']]
+    assert products[0]['price'] == 99.99 and products[0]['currency'] == 'EUR'
+    assert products[0]['has_contacts'] is True and products[0]['phone'] is None
+    assert visitor.get('/api/posts', params={'kind': 'other'}).status_code == 422
+
 def test_my_posts_require_login_and_are_scoped_to_the_current_user(clients):
     owner, visitor, suffix = clients
     response = visitor.get('/api/me/posts')

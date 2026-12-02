@@ -184,6 +184,9 @@
 .detail-actions button { min-height: 44px; }
 .community-form textarea { border-radius: 12px; }
 .admin-main { padding-top: 8px; }
+.feed-categories { display: flex; gap: 8px; margin: 0 0 16px; }
+.feed-categories button { min-height: 44px; padding: 8px 18px; border-radius: 22px; background: #e9eee7; color: #536b5b; font-size: 13px; font-weight: 600; }
+.feed-categories button.active { background: var(--app-green); color: #fff; }
 @media (max-width: 350px) {
   .main-header { padding-left: 12px; padding-right: 12px; }
   .brand strong { font-size: 16px; }
@@ -199,3 +202,12 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; }
 }
+
+/* Optional details stay compact until the author needs them. */
+.compose-main label.option-toggle:not(.upload-tile) { display: flex; align-items: center; gap: 12px; min-height: 44px; margin: -4px 0; color: var(--app-ink); font-size: 15px; font-weight: 700; cursor: pointer; }
+.compose-main .option-toggle input[type=checkbox] { flex: none; width: 20px; height: 20px; margin: 0; padding: 0; accent-color: var(--app-green); }
+.option-fields { padding-top: 12px; border-top: 1px solid var(--app-line); margin-top: 8px; }
+.price-fields { align-items: stretch; }
+.price-fields input { min-width: 0; flex: 1; }
+.price-fields select { min-height: 46px; font-size: 16px; }
+.price-help { margin-top: 8px; }

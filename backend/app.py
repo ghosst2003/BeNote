@@ -503,8 +503,11 @@ def public_post(post, author_name, user, db):
             'images': [{'id': image.id, 'url': f'/api/images/{image.id}'} for image in post.images]}
 
 @app.get('/api/posts')
-def list_posts(user: User | None = Depends(current_user), db: Session = Depends(db_session)):
-    rows = db.execute(select(Post, User.display_name).join(User, Post.user_id == User.id).where(Post.is_hidden == False, Post.is_deleted == False, User.is_disabled == False).order_by(Post.created_at.desc(), Post.id.desc()).limit(100)).all()
+def list_posts(kind: Literal['post', 'secondhand'] | None = None, user: User | None = Depends(current_user), db: Session = Depends(db_session)):
+    query = select(Post, User.display_name).join(User, Post.user_id == User.id).where(Post.is_hidden == False, Post.is_deleted == False, User.is_disabled == False)
+    if kind is not None:
+        query = query.where(Post.kind == kind)
+    rows = db.execute(query.order_by(Post.created_at.desc(), Post.id.desc()).limit(100)).all()
     return [public_post(post, name, user, db) for post, name in rows]
 
 @app.get('/api/me/posts')
