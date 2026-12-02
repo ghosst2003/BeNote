@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import AdminPanel from './AdminPanel.vue'
 
 const messages = {
@@ -24,6 +24,34 @@ const messages = {
     share:'Share', shareCopied:'Link copied. Share it with a friend.', shareManual:'Copy this link to share:', myPosts:'My posts', myPostsEmpty:'You haven’t posted anything yet. Share your first post.', myPostsLogin:'Log in to see your posts.', myPostsError:'Could not load your posts. Check your connection and try again.', createFirst:'Create a post', noPrice:'Price on request', errorAuth:'Your session has expired. Please log in again.', details:'View details', close:'Close', author:'Author', optional:'Optional',
   },
 }
+messages.zh.editorTitlePlaceholder = '添加标题'
+messages.zh.editorBodyPlaceholder = '添加正文'
+messages.en.editorTitlePlaceholder = 'Add a title'
+messages.en.editorBodyPlaceholder = 'Add your text'
+messages.zh.addComponents = '添加组件'
+messages.zh.removeComponent = '移除'
+messages.en.addComponents = 'Add components'
+messages.en.removeComponent = 'Remove'
+messages.zh.publicVisibility = '公开可见'
+messages.zh.privateVisibility = '仅自己可见'
+messages.zh.visibilityLabel = '谁可以看到'
+messages.zh.privateUnavailable = '仅自己可见功能尚未启用，暂不能发布私密内容。'
+messages.en.publicVisibility = 'Public'
+messages.en.privateVisibility = 'Only me'
+messages.en.visibilityLabel = 'Who can see this'
+messages.en.privateUnavailable = 'Private posting is not enabled yet. You cannot publish a private post right now.'
+messages.zh.contactRequired = '请至少填写一项联系方式。'
+messages.en.contactRequired = 'Please provide at least one contact method.'
+messages.zh.priceRequired = '请填写商品价格。'
+messages.en.priceRequired = 'Please enter a price.'
+messages.zh.priceHelp = '价格为必填项，请输入非负金额，最多两位小数。'
+messages.en.priceHelp = 'Price is required. Enter a non-negative amount with up to two decimal places.'
+messages.zh.privateContactHelp = '此内容仅你自己可见，联系方式也不会向其他用户展示。'
+messages.en.privateContactHelp = 'Only you can see this post and its contact details.'
+messages.zh.privateProductHelp = '仅自己可见的商品不会出现在公开商品栏目。'
+messages.en.privateProductHelp = 'Private products do not appear in the public Products section.'
+messages.zh.sheetDone = '完成'
+messages.en.sheetDone = 'Done'
 messages.zh.products = '商品'
 messages.zh.feedFilters = '内容分类'
 messages.zh.emptyProducts = '暂时没有商品，来发布第一件吧。'
@@ -49,7 +77,7 @@ const initialAction = actionParams.has('verify_email') ? 'verify' : actionParams
 if (initialAction) { initialUrl.hash = ''; history.replaceState(history.state, '', initialUrl.pathname + initialUrl.search) }
 const initialPostId = initialUrl.searchParams.get('post')
 const deepLinkId = /^\d+$/.test(initialPostId || '') ? initialPostId : null
-const view = ref(initialAction ? 'auth' : deepLinkId ? 'detail' : 'home'), selected = ref(null), posts = ref([])
+const view = ref(initialAction ? 'auth' : deepLinkId ? 'detail' : import.meta.env.DEV && initialUrl.hash === '#preview-create' ? 'create' : 'home'), selected = ref(null), posts = ref([])
 const detailState = ref('loading'), shareMessage = ref(''), shareLink = ref('')
 let detailRequest = 0
 let navigationDepth = 0
@@ -64,15 +92,77 @@ if (initialAction && !actionToken.value) notice.value = 'invalidToken'
 const title = ref(''), body = ref(''), photos = ref([])
 const phone = ref(''), whatsapp = ref(''), telegram = ref('')
 const includeContacts = ref(false), isProduct = ref(false), price = ref(''), currency = ref('CNY')
+watch([phone, whatsapp, telegram, includeContacts], ([phoneValue, whatsappValue, telegramValue, enabled]) => {
+  if (notice.value === 'contactRequired' && (!enabled || [phoneValue, whatsappValue, telegramValue].some(value => value.trim()))) notice.value = ''
+}, { flush: 'sync' })
+watch([price, isProduct], ([value, enabled]) => {
+  if (['priceRequired', 'invalidPrice'].includes(notice.value) && (!enabled || value.trim())) notice.value = ''
+}, { flush: 'sync' })
+const visibility = ref('public'), privatePostsAvailable = ref(false)
+const sheetKind = ref(null), editorSheet = ref(null), sheetCloseButton = ref(null)
+let sheetTrigger = null, savedSheetOverflow = null
 const comments = ref([]), commentsState = ref('loading'), commentBody = ref(''), reportReason = ref(''), showReport = ref(false), actionBusy = ref(false), languageBusy = ref(false)
 let commentRequest = 0
 const base = import.meta.env.BASE_URL
 function imageUrl(url) { return url?.startsWith('/api/') ? `${base}${url.slice(1)}` : url }
 
+function restoreSheetScroll() {
+  if (!savedSheetOverflow) return
+  document.documentElement.style.overflow = savedSheetOverflow.html
+  document.body.style.overflow = savedSheetOverflow.body
+  savedSheetOverflow = null
+}
+async function openEditorSheet(kind, event) {
+  if (sheetKind.value) return
+  sheetTrigger = event.currentTarget
+  sheetKind.value = kind
+  savedSheetOverflow = { html: document.documentElement.style.overflow, body: document.body.style.overflow }
+  document.documentElement.style.overflow = 'hidden'
+  document.body.style.overflow = 'hidden'
+  await nextTick()
+  if (!editorSheet.value || sheetKind.value !== kind || view.value !== 'create' || !user.value) {
+    finishEditorSheet()
+    return
+  }
+  editorSheet.value.showModal()
+  sheetCloseButton.value?.focus({ preventScroll: true })
+}
+function finishEditorSheet() {
+  restoreSheetScroll()
+  sheetKind.value = null
+  if (sheetTrigger?.isConnected && view.value === 'create' && user.value) sheetTrigger.focus({ preventScroll: true })
+  sheetTrigger = null
+}
+function closeEditorSheet() {
+  if (editorSheet.value?.open) editorSheet.value.close()
+  else finishEditorSheet()
+}
+function trapEditorSheetFocus(event) {
+  if (event.key !== 'Tab' || !editorSheet.value?.open) return
+  const controls = Array.from(editorSheet.value.querySelectorAll('button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+    .filter(element => element.getClientRects().length > 0)
+  if (!controls.length) { event.preventDefault(); return }
+  const first = controls[0], last = controls[controls.length - 1], active = document.activeElement
+  if (event.shiftKey && (active === first || !editorSheet.value.contains(active))) { event.preventDefault(); last.focus() }
+  else if (!event.shiftKey && (active === last || !editorSheet.value.contains(active))) { event.preventDefault(); first.focus() }
+}
+function handleEditorBackdrop(event) {
+  if (event.target !== editorSheet.value) return
+  const bounds = editorSheet.value.getBoundingClientRect()
+  if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeEditorSheet()
+}
+watch([view, user], ([destination, account]) => {
+  if (sheetKind.value && (destination !== 'create' || !account)) closeEditorSheet()
+})
+
 async function api(path, options = {}) {
   const response = await fetch(`${base}api${path}`, { credentials: 'same-origin', ...options, headers: { ...(options.body && !(options.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}), ...options.headers } })
   if (!response.ok) { const error = new Error('Request failed'); error.status = response.status; try { error.code = (await response.json()).detail?.code } catch { /* response may not be JSON */ } throw error }
   return response.status === 204 ? null : response.json()
+}
+async function loadCapabilities() {
+  try { const capabilities = await api('/capabilities'); privatePostsAvailable.value = capabilities.private_posts === true }
+  catch { privatePostsAvailable.value = false }
 }
 async function loadPosts() {
   const request = ++feedRequest
@@ -320,17 +410,28 @@ async function publish() {
   notice.value = ''
   if (!user.value) { goAuth('create'); return }
   if (!title.value.trim() || !body.value.trim()) { notice.value = 'publishMissing'; return }
-  if (isProduct.value && !/^\d{1,10}(?:\.\d{1,2})?$/.test(price.value.trim())) { notice.value = 'invalidPrice'; return }
+  if (includeContacts.value && ![phone.value, whatsapp.value, telegram.value].some(value => value.trim())) { notice.value = 'contactRequired'; document.getElementById('phone')?.focus(); return }
+  if (visibility.value === 'private' && !privatePostsAvailable.value) { notice.value = 'privateUnavailable'; return }
+  if (isProduct.value && !price.value.trim()) { notice.value = 'priceRequired'; document.getElementById('post-price')?.focus(); return }
+  if (isProduct.value && !/^\d{1,10}(?:\.\d{1,2})?$/.test(price.value.trim())) { notice.value = 'invalidPrice'; document.getElementById('post-price')?.focus(); return }
   busy.value = true
   try {
     const data = new FormData()
-    data.append('post', JSON.stringify({ title: title.value.trim(), body: body.value.trim(), kind: isProduct.value ? 'secondhand' : 'post', price: isProduct.value ? price.value.trim() : null, currency: isProduct.value ? currency.value : null, phone: includeContacts.value ? phone.value.trim() || null : null, whatsapp: includeContacts.value ? whatsapp.value.trim() || null : null, telegram: includeContacts.value ? telegram.value.trim() || null : null }))
+    const payload = { title: title.value.trim(), body: body.value.trim(), kind: isProduct.value ? 'secondhand' : 'post', price: isProduct.value ? price.value.trim() : null, currency: isProduct.value ? currency.value : null, phone: includeContacts.value ? phone.value.trim() || null : null, whatsapp: includeContacts.value ? whatsapp.value.trim() || null : null, telegram: includeContacts.value ? telegram.value.trim() || null : null }
+    if (visibility.value === 'private') payload.visibility = 'private'
+    data.append('post', JSON.stringify(payload))
     photos.value.forEach(photo => data.append('images', photo.file))
-    const created = await api('/posts/with-images', { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' }, body: data })
-    title.value = ''; body.value = ''; phone.value = ''; whatsapp.value = ''; telegram.value = ''; includeContacts.value = false; isProduct.value = false; price.value = ''; currency.value = 'CNY'; clearPhotos()
+    const headers = { 'X-Requested-With': 'XMLHttpRequest' }
+    if (includeContacts.value) headers['X-Benote-Contacts-Enabled'] = '1'
+    const created = await api('/posts/with-images', { method: 'POST', headers, body: data })
+    title.value = ''; body.value = ''; phone.value = ''; whatsapp.value = ''; telegram.value = ''; includeContacts.value = false; isProduct.value = false; price.value = ''; currency.value = 'CNY'; visibility.value = 'public'; clearPhotos()
     await loadPosts(); await openPost(created)
   } catch (error) {
-    if (error.status === 401) { user.value = null; notice.value = 'errorAuth' } else if (['INVALID_IMAGE', 'IMAGE_TOO_LARGE', 'TOO_MANY_IMAGES'].includes(error.code)) notice.value = 'invalidPhoto'
+    if (error.status === 401) { user.value = null; notice.value = 'errorAuth' }
+    else if (['PRIVATE_POSTS_UNAVAILABLE', 'PRIVATE_STORAGE_UNAVAILABLE'].includes(error.code)) { privatePostsAvailable.value = false; notice.value = 'privateUnavailable' }
+    else if (error.code === 'CONTACT_REQUIRED') { notice.value = 'contactRequired'; document.getElementById('phone')?.focus() }
+    else if (error.code === 'PRICE_REQUIRED') { notice.value = 'priceRequired'; document.getElementById('post-price')?.focus() }
+    else if (['INVALID_IMAGE', 'IMAGE_TOO_LARGE', 'TOO_MANY_IMAGES'].includes(error.code)) notice.value = 'invalidPhoto'
     else notice.value = 'publishError'
   } finally { busy.value = false }
 }
@@ -343,11 +444,11 @@ function historyBack() {
   if (navigationDepth > 0) history.back()
   else navigate('home')
 }
-history.replaceState({ view: initialAction ? 'auth' : deepLinkId ? 'detail' : 'home', postId: deepLinkId, depth: 0 }, '')
+history.replaceState({ view: view.value, postId: deepLinkId, depth: 0 }, '')
 window.addEventListener('popstate', handleBack)
 window.addEventListener('hashchange', handleAuthFragment)
-onMounted(async () => { await refreshUser(); if (deepLinkId && view.value === 'detail') openPost({ id: deepLinkId }, false); await loadPosts() })
-onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.removeEventListener('hashchange', handleAuthFragment); clearPhotos() })
+onMounted(async () => { loadCapabilities(); await refreshUser(); if (deepLinkId && view.value === 'detail') openPost({ id: deepLinkId }, false); await loadPosts() })
+onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.removeEventListener('hashchange', handleAuthFragment); if (editorSheet.value?.open) editorSheet.value.close(); restoreSheetScroll(); clearPhotos() })
 </script>
 
 <template>
@@ -360,10 +461,59 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.r
           <p v-if="feedState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="feedState === 'error'" class="status-text" role="alert">{{ t.loadError }} <button class="text-button" @click="loadPosts">{{ t.retry }}</button></div><div v-else-if="!posts.length" class="feed-empty"><p>{{ feedKind === 'secondhand' ? t.emptyProducts : t.empty }}</p><button type="button" @click="navigate('create')">{{ t.createFirst }}</button></div>
           <div v-else class="post-grid"><article v-for="item in posts" :key="item.id" class="post-card"><button class="card-open" @click="openPost(item)"><div v-if="item.images?.length" class="card-image"><img :src="imageUrl(item.images[0].url)" :alt="`${item.title} · ${t.photoAlt}`" loading="lazy"></div><div v-else class="card-placeholder"><p class="card-preview">{{ item.body }}</p></div><div class="card-info"><h3>{{ item.title }}</h3><strong v-if="item.price != null" class="card-price">{{ formatPrice(item) }}</strong><div class="card-meta"><span class="avatar sage">{{ (item.author_name || '?').slice(0, 1) }}</span><span class="author-name">{{ item.author_name }}</span></div></div></button></article></div></section></main>
     </div>
-    <div v-else-if="view === 'detail'" class="page detail-page"><header class="sub-header"><button class="icon-button" @click="historyBack" :aria-label="t.back"><svg><use href="#i-arrow"/></svg></button><div v-if="detailState === 'ready'" class="detail-author"><span class="avatar sage">{{ (selected.author_name || '?').slice(0, 1) }}</span><span><strong>{{ selected.author_name }}</strong><small>{{ formatDate(selected.created_at) }}</small></span></div><button v-if="detailState === 'ready'" class="icon-button share-button" @click="sharePost" :aria-label="t.share"><svg><use href="#i-share"/></svg><span>{{ t.share }}</span></button></header><main><p v-if="detailState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="detailState === 'error'" class="status-text" role="alert">{{ t.loadError }} <button class="text-button" @click="openPost(selected, false)">{{ t.retry }}</button></div><template v-else><div v-if="selected.images?.length" class="gallery-wrap"><div class="detail-gallery" tabindex="0" :aria-label="t.swipePhotos"><img v-for="image in selected.images" :key="image.id" :src="imageUrl(image.url)" :alt="`${selected.title} · ${t.photoAlt}`"></div><span v-if="selected.images.length > 1" class="gallery-hint">{{ t.swipePhotos }} · {{ selected.images.length }}</span></div><article class="detail-copy"><p v-if="shareMessage" class="form-result" role="status">{{ t[shareMessage] }}</p><div v-if="shareLink" class="share-manual"><label for="share-url">{{ t.shareManual }}</label><input id="share-url" :value="shareLink" readonly @focus="$event.target.select()" @click="$event.target.select()"></div><h1>{{ selected.title }}</h1><p class="post-body">{{ selected.body }}</p><p v-if="selected.price != null" class="detail-price">{{ formatPrice(selected) }}</p><span class="post-date">{{ formatDate(selected.created_at) }}</span><section v-if="selected.has_contacts" class="contact-card"><h2>{{ t.contact }}</h2><template v-if="!authReady"><p>{{ t.loading }}</p></template><template v-else-if="!user"><p>{{ t.contactHint }}</p><button class="contact-login" @click="goAuth('detail')">{{ t.loginToSee }} ↗</button></template><template v-else><dl><template v-if="selected.phone"><dt>{{ t.phone }}</dt><dd>{{ selected.phone }}</dd></template><template v-if="selected.whatsapp"><dt>{{ t.whatsapp }}</dt><dd>{{ selected.whatsapp }}</dd></template><template v-if="selected.telegram"><dt>{{ t.telegram }}</dt><dd>{{ selected.telegram }}</dd></template></dl></template></section><div class="detail-actions"><button :class="{'is-liked': selected.liked}" :disabled="actionBusy" @click="toggleLike" :aria-label="selected.liked ? t.unlike : t.like">{{ selected.liked ? '♥' : '♡' }} {{ selected.like_count || 0 }} · {{ selected.liked ? t.unlike : t.like }}</button><button v-if="user?.id === selected.author_id" :disabled="actionBusy" @click="deletePost(selected)">{{ t.deletePost }}</button><button v-else @click="user ? showReport = !showReport : goAuth('detail')">{{ t.report }}</button></div><form v-if="showReport" class="community-form" @submit.prevent="submitReport"><label for="report-reason">{{ t.reportReason }}</label><textarea id="report-reason" v-model="reportReason" required maxlength="1000" rows="3"></textarea><button class="community-submit" :disabled="actionBusy">{{ t.reportSubmit }}</button></form><p v-if="notice" class="form-result" role="status">{{ t[notice] }}</p><section class="comment-area"><h2>{{ t.comments }} <span v-if="commentsState === 'ready'">{{ comments.length }}</span></h2><p v-if="commentsState === 'loading'">{{ t.loading }}</p><p v-else-if="commentsState === 'error'" role="alert">{{ t.loadError }} <button class="text-button" @click="loadComments()">{{ t.retry }}</button></p><p v-else-if="!comments.length">{{ t.noComments }}</p><div v-else class="comment-list"><article v-for="comment in comments" :key="comment.id" class="comment"><strong>{{ comment.author_name }}</strong><small>{{ formatDate(comment.created_at) }}</small><p>{{ comment.body }}</p></article></div><form v-if="user" class="community-form" @submit.prevent="addComment"><label for="comment-body">{{ t.commentPlaceholder }}</label><textarea id="comment-body" v-model="commentBody" required maxlength="2000" rows="3" :placeholder="t.commentPlaceholder"></textarea><button class="community-submit" :disabled="actionBusy">{{ t.commentSubmit }}</button></form><button v-else class="text-button" @click="goAuth('detail')">{{ t.login }} · {{ t.commentPlaceholder }}</button></section></article></template></main></div>
-    <div v-else-if="view === 'create'" class="page inner-page"><header class="page-header compact-header"><h1>{{ t.composeTitle }}</h1></header><main class="compose-main"><p class="page-intro">{{ t.composeIntro }}</p><div v-if="authReady && !user" class="inline-notice">{{ t.loginRequired }} <button class="text-button" @click="goAuth('create')">{{ t.login }} ↗</button></div><form @submit.prevent="publish"><section class="form-panel photo-panel"><div class="photo-heading"><h2 class="form-section-title">{{ t.photos }} <span>({{ t.optional }})</span></h2><span>{{ photos.length }}</span></div><p class="photo-help">{{ t.photoHelp }}</p><div class="photo-picker"><div v-for="(photo, index) in photos" :key="photo.preview" class="photo-preview"><img :src="photo.preview" :alt="`${t.photoAlt} ${index + 1}`"><button type="button" :disabled="busy" :aria-label="`${t.removePhoto} ${index + 1}`" @click="removePhoto(index)">×</button></div><label class="upload-tile"><svg><use href="#i-plus"/></svg><strong>{{ t.addPhoto }}</strong><input class="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp" multiple :disabled="busy" @change="selectPhotos"></label></div></section><div class="form-panel"><label for="post-title">{{ t.titleLabel }}</label><input id="post-title" v-model="title" :placeholder="t.titlePlaceholder" maxlength="80" required><label for="post-content">{{ t.contentLabel }}</label><textarea id="post-content" v-model="body" :placeholder="t.contentPlaceholder" rows="7" maxlength="10000" required></textarea></div><section class="form-panel option-panel"><label class="option-toggle"><input v-model="includeContacts" type="checkbox" aria-controls="contact-fields" :aria-expanded="includeContacts"><span>{{ t.addContacts }}</span></label><div v-if="includeContacts" id="contact-fields" class="option-fields"><p class="contact-explanation">{{ t.contactPrivate }}</p><label for="phone">{{ t.phone }}</label><input id="phone" v-model="phone" type="tel" :placeholder="t.phoneHint" maxlength="100" autocomplete="tel"><label for="whatsapp">{{ t.whatsapp }}</label><input id="whatsapp" v-model="whatsapp" type="tel" :placeholder="t.whatsappHint" maxlength="100"><label for="telegram">{{ t.telegram }}</label><input id="telegram" v-model="telegram" type="text" :placeholder="t.telegramHint" maxlength="100"></div></section><section class="form-panel option-panel"><label class="option-toggle"><input v-model="isProduct" type="checkbox" aria-controls="product-fields" :aria-expanded="isProduct"><span>{{ t.addProduct }}</span></label><div v-if="isProduct" id="product-fields" class="option-fields"><p class="contact-explanation">{{ t.productHint }}</p><label for="post-price">{{ t.price }}</label><div class="price-fields"><input id="post-price" v-model="price" type="text" inputmode="decimal" required maxlength="13" aria-describedby="price-help"><label for="post-currency" class="visually-hidden">{{ t.currency }}</label><select id="post-currency" v-model="currency"><option value="CNY">CNY</option><option value="USD">USD</option><option value="EUR">EUR</option></select></div><p id="price-help" class="contact-explanation price-help">{{ t.priceHelp }}</p></div></section><div class="compose-footer"><button class="primary-button" type="submit" :disabled="busy || !authReady">{{ busy ? t.publishing : t.publish }}</button><p v-if="notice" class="form-result" role="alert">{{ t[notice] }}</p></div></form></main></div>
+    <div v-else-if="view === 'detail'" class="page detail-page"><header class="sub-header"><button class="icon-button" @click="historyBack" :aria-label="t.back"><svg><use href="#i-arrow"/></svg></button><div v-if="detailState === 'ready'" class="detail-author"><span class="avatar sage">{{ (selected.author_name || '?').slice(0, 1) }}</span><span><strong>{{ selected.author_name }}</strong><small>{{ formatDate(selected.created_at) }}</small></span></div><button v-if="detailState === 'ready' && selected.visibility !== 'private'" class="icon-button share-button" @click="sharePost" :aria-label="t.share"><svg><use href="#i-share"/></svg><span>{{ t.share }}</span></button></header><main><p v-if="detailState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="detailState === 'error'" class="status-text" role="alert">{{ t.loadError }} <button class="text-button" @click="openPost(selected, false)">{{ t.retry }}</button></div><template v-else><div v-if="selected.images?.length" class="gallery-wrap"><div class="detail-gallery" tabindex="0" :aria-label="t.swipePhotos"><img v-for="image in selected.images" :key="image.id" :src="imageUrl(image.url)" :alt="`${selected.title} · ${t.photoAlt}`"></div><span v-if="selected.images.length > 1" class="gallery-hint">{{ t.swipePhotos }} · {{ selected.images.length }}</span></div><article class="detail-copy"><p v-if="shareMessage" class="form-result" role="status">{{ t[shareMessage] }}</p><div v-if="shareLink" class="share-manual"><label for="share-url">{{ t.shareManual }}</label><input id="share-url" :value="shareLink" readonly @focus="$event.target.select()" @click="$event.target.select()"></div><h1>{{ selected.title }}</h1><span v-if="selected.visibility === 'private'" class="private-indicator">{{ t.privateVisibility }}</span><p class="post-body">{{ selected.body }}</p><p v-if="selected.price != null" class="detail-price">{{ formatPrice(selected) }}</p><span class="post-date">{{ formatDate(selected.created_at) }}</span><section v-if="selected.has_contacts" class="contact-card"><h2>{{ t.contact }}</h2><template v-if="!authReady"><p>{{ t.loading }}</p></template><template v-else-if="!user"><p>{{ t.contactHint }}</p><button class="contact-login" @click="goAuth('detail')">{{ t.loginToSee }} ↗</button></template><template v-else><dl><template v-if="selected.phone"><dt>{{ t.phone }}</dt><dd>{{ selected.phone }}</dd></template><template v-if="selected.whatsapp"><dt>{{ t.whatsapp }}</dt><dd>{{ selected.whatsapp }}</dd></template><template v-if="selected.telegram"><dt>{{ t.telegram }}</dt><dd>{{ selected.telegram }}</dd></template></dl></template></section><div class="detail-actions"><button :class="{'is-liked': selected.liked}" :disabled="actionBusy" @click="toggleLike" :aria-label="selected.liked ? t.unlike : t.like">{{ selected.liked ? '♥' : '♡' }} {{ selected.like_count || 0 }} · {{ selected.liked ? t.unlike : t.like }}</button><button v-if="user?.id === selected.author_id" :disabled="actionBusy" @click="deletePost(selected)">{{ t.deletePost }}</button><button v-else @click="user ? showReport = !showReport : goAuth('detail')">{{ t.report }}</button></div><form v-if="showReport" class="community-form" @submit.prevent="submitReport"><label for="report-reason">{{ t.reportReason }}</label><textarea id="report-reason" v-model="reportReason" required maxlength="1000" rows="3"></textarea><button class="community-submit" :disabled="actionBusy">{{ t.reportSubmit }}</button></form><p v-if="notice" class="form-result" role="status">{{ t[notice] }}</p><section class="comment-area"><h2>{{ t.comments }} <span v-if="commentsState === 'ready'">{{ comments.length }}</span></h2><p v-if="commentsState === 'loading'">{{ t.loading }}</p><p v-else-if="commentsState === 'error'" role="alert">{{ t.loadError }} <button class="text-button" @click="loadComments()">{{ t.retry }}</button></p><p v-else-if="!comments.length">{{ t.noComments }}</p><div v-else class="comment-list"><article v-for="comment in comments" :key="comment.id" class="comment"><strong>{{ comment.author_name }}</strong><small>{{ formatDate(comment.created_at) }}</small><p>{{ comment.body }}</p></article></div><form v-if="user" class="community-form" @submit.prevent="addComment"><label for="comment-body">{{ t.commentPlaceholder }}</label><textarea id="comment-body" v-model="commentBody" required maxlength="2000" rows="3" :placeholder="t.commentPlaceholder"></textarea><button class="community-submit" :disabled="actionBusy">{{ t.commentSubmit }}</button></form><button v-else class="text-button" @click="goAuth('detail')">{{ t.login }} · {{ t.commentPlaceholder }}</button></section></article></template></main></div>
+    <div v-else-if="view === 'create'" class="page inner-page editor-page" :class="{ 'editor-page-guest': !authReady || !user }">
+      <main v-if="!authReady" class="editor-auth-gate"><p class="status-text" role="status">{{ t.loading }}</p></main>
+      <main v-else-if="!user" class="editor-auth-gate">
+        <div class="inline-notice editor-login-gate"><span>{{ t.loginRequired }}</span><button type="button" class="text-button" @click="goAuth('create')">{{ t.login }} ↗</button></div>
+      </main>
+      <template v-else>
+      <header class="editor-header">
+        <button type="button" class="icon-button editor-back" @click="historyBack" :aria-label="t.back"><svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
+        <h1 class="visually-hidden">{{ t.composeTitle }}</h1>
+      </header>
+      <main class="compose-main editor-main">
+        <form id="compose-form" @submit.prevent="publish">
+          <section class="editor-photos" :aria-label="t.photos">
+            <div class="photo-picker">
+              <div v-for="(photo, index) in photos" :key="photo.preview" class="photo-preview"><img :src="photo.preview" :alt="`${t.photoAlt} ${index + 1}`"><button type="button" :disabled="busy" :aria-label="`${t.removePhoto} ${index + 1}`" @click="removePhoto(index)">×</button></div>
+              <label class="upload-tile"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="visually-hidden">{{ t.addPhoto }}</span><input class="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp" multiple :disabled="busy" :aria-label="t.addPhoto" aria-describedby="photo-help" @change="selectPhotos"></label>
+            </div>
+            <p id="photo-help" class="visually-hidden">{{ t.photoHelp }}</p>
+            <p v-if="notice === 'invalidPhoto'" class="form-result" role="alert">{{ t.invalidPhoto }}</p>
+          </section>
+          <section class="editor-writing">
+            <label class="visually-hidden" for="post-title">{{ t.titleLabel }}</label>
+            <input id="post-title" v-model="title" :placeholder="t.editorTitlePlaceholder" maxlength="80" required>
+            <label class="visually-hidden" for="post-content">{{ t.contentLabel }}</label>
+            <textarea id="post-content" v-model="body" :placeholder="t.editorBodyPlaceholder" rows="7" maxlength="10000" required></textarea>
+          </section>
+          <section v-if="includeContacts" id="contact-fields" class="component-details">
+            <div class="component-heading"><h2>{{ t.contact }}</h2><button type="button" class="component-remove" :aria-label="`${t.removeComponent} ${t.contact}`" @click="includeContacts = false">{{ t.removeComponent }}</button></div>
+            <p class="contact-explanation">{{ visibility === 'private' ? t.privateContactHelp : t.contactPrivate }}</p><p id="contact-required-hint" class="contact-explanation contact-required-hint" :class="{ 'form-result': notice === 'contactRequired' }" :role="notice === 'contactRequired' ? 'alert' : undefined">{{ t.contactRequired }}</p><label for="phone">{{ t.phone }}</label><input id="phone" v-model="phone" type="tel" aria-describedby="contact-required-hint" :aria-invalid="notice === 'contactRequired' ? 'true' : undefined" :placeholder="t.phoneHint" maxlength="100" autocomplete="tel"><label for="whatsapp">{{ t.whatsapp }}</label><input id="whatsapp" v-model="whatsapp" type="tel" aria-describedby="contact-required-hint" :aria-invalid="notice === 'contactRequired' ? 'true' : undefined" :placeholder="t.whatsappHint" maxlength="100"><label for="telegram">{{ t.telegram }}</label><input id="telegram" v-model="telegram" type="text" aria-describedby="contact-required-hint" :aria-invalid="notice === 'contactRequired' ? 'true' : undefined" :placeholder="t.telegramHint" maxlength="100">
+          </section>
+          <section v-if="isProduct" id="product-fields" class="component-details">
+            <div class="component-heading"><h2>{{ t.addProduct }}</h2><button type="button" class="component-remove" :aria-label="`${t.removeComponent} ${t.addProduct}`" @click="isProduct = false">{{ t.removeComponent }}</button></div>
+            <p class="contact-explanation">{{ visibility === 'private' ? t.privateProductHelp : t.productHint }}</p><label for="post-price">{{ t.price }}</label><div class="price-fields"><input id="post-price" v-model="price" type="text" inputmode="decimal" required maxlength="13" :aria-invalid="['priceRequired', 'invalidPrice'].includes(notice) ? 'true' : undefined" :aria-describedby="['priceRequired', 'invalidPrice'].includes(notice) ? 'price-help price-error' : 'price-help'" @invalid.prevent="notice = 'priceRequired'; $event.target.focus()"><label for="post-currency" class="visually-hidden">{{ t.currency }}</label><div class="currency-select"><select id="post-currency" v-model="currency"><option value="CNY">CNY</option><option value="USD">USD</option><option value="EUR">EUR</option></select><svg aria-hidden="true"><use href="#i-arrow"/></svg></div></div><p id="price-help" class="contact-explanation price-help">{{ t.priceHelp }}</p><p v-if="notice === 'invalidPrice' || notice === 'priceRequired'" id="price-error" class="form-result" role="alert">{{ t[notice] }}</p>
+          </section>
+          <section class="visibility-picker">
+            <button type="button" class="component-trigger" aria-haspopup="dialog" :aria-expanded="sheetKind === 'visibility'" aria-controls="editor-bottom-sheet" @click="openEditorSheet('visibility', $event)">
+              <svg aria-hidden="true"><use :href="visibility === 'public' ? '#i-globe' : '#i-user'"/></svg><span>{{ visibility === 'public' ? t.publicVisibility : t.privateVisibility }}</span><svg class="component-chevron" aria-hidden="true"><use href="#i-arrow"/></svg>
+            </button>
+            <p v-if="visibility === 'private' && !privatePostsAvailable" class="visibility-notice" role="status">{{ t.privateUnavailable }}</p>
+          </section>
+          <section class="component-picker">
+            <button type="button" class="component-trigger" aria-haspopup="dialog" :aria-expanded="sheetKind === 'components'" aria-controls="editor-bottom-sheet" @click="openEditorSheet('components', $event)">
+              <svg aria-hidden="true"><use href="#i-plus"/></svg><span>{{ t.addComponents }}</span><svg class="component-chevron" aria-hidden="true"><use href="#i-arrow"/></svg>
+            </button>
+          </section>
+          <div class="compose-footer"><button class="primary-button" type="submit" :disabled="busy || !authReady">{{ busy ? t.publishing : t.publish }}</button><p v-if="notice && notice !== 'invalidPhoto' && notice !== 'invalidPrice' && notice !== 'priceRequired' && notice !== 'contactRequired'" class="form-result" role="alert">{{ t[notice] }}</p></div>
+        </form>
+      </main>
+      </template>
+    </div>
     <div v-else-if="view === 'auth'" class="page inner-page">
-      <header class="page-header"><div><p class="eyebrow">{{ t.profileEyebrow }}</p><h1>{{ ({login:t.authLogin, register:t.authRegister, pending:t.verifyPendingTitle, resend:t.verifyTitle, forgot:t.resetRequestTitle, verify:t.verifyTitle, reset:t.resetTitle})[authMode] }}</h1></div><button class="text-button" @click="navigate(returnView)">{{ t.close }}</button></header>
+      <header class="page-header"><div><p class="eyebrow">{{ t.profileEyebrow }}</p><h1>{{ ({login:t.authLogin, register:t.authRegister, pending:t.verifyPendingTitle, resend:t.verifyTitle, forgot:t.resetRequestTitle, verify:t.verifyTitle, reset:t.resetTitle})[authMode] }}</h1></div></header>
       <main class="compose-main auth-main">
         <div v-if="authMode === 'login' || authMode === 'register'" class="categories auth-tabs"><button :class="{active: authMode === 'login'}" :disabled="busy" @click="setAuthMode('login')">{{ t.login }}</button><button :class="{active: authMode === 'register'}" :disabled="busy" @click="setAuthMode('register')">{{ t.register }}</button></div>
         <form v-if="authMode === 'login' || authMode === 'register'" @submit.prevent="submitAuth">
@@ -383,7 +533,28 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.r
       </main>
     </div>
     <AdminPanel v-else-if="view === 'admin' && user?.is_admin" :language="language" :api="api" :current-user="user" :image-url="imageUrl" @close="navigate('me')" />
-    <div v-else class="page inner-page"><header class="page-header compact-header"><h1>{{ t.profileTitle }}</h1></header><main class="profile-main"><section class="welcome-card"><div class="profile-avatar">{{ user ? (user.display_name || '?').slice(0, 1) : 'b' }}<span v-if="!user">.</span></div><div class="profile-identity"><h2>{{ user ? user.display_name : t.welcome }}</h2><p>{{ user ? user.email : t.welcomeText }}</p><button v-if="!user" @click="goAuth('me')">{{ t.login }} / {{ t.register }}</button><button v-else @click="logout" :disabled="busy">{{ t.logout }}</button><small v-if="notice" role="alert">{{ t[notice] }}</small></div><div v-if="user && myPostsState === 'ready'" class="profile-post-count"><strong>{{ myPosts.length }}</strong><span>{{ t.myPosts }}</span></div></section><section class="profile-section my-posts-section" aria-labelledby="my-posts-title"><h2 id="my-posts-title" class="profile-label">{{ t.myPosts }}</h2><p v-if="!authReady" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="!user" class="my-posts-message"><p>{{ t.myPostsLogin }}</p><button class="text-button" @click="goAuth('me')">{{ t.login }}</button></div><p v-else-if="myPostsState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="myPostsState === 'error'" class="my-posts-message" role="alert"><p>{{ t.myPostsError }}</p><button class="text-button" @click="loadMyPosts">{{ t.retry }}</button></div><div v-else-if="!myPosts.length" class="my-posts-message"><p>{{ t.myPostsEmpty }}</p><button class="text-button" @click="navigate('create')">{{ t.createFirst }}</button></div><div v-else class="post-grid"><article v-for="item in myPosts" :key="item.id" class="post-card"><button class="card-open" :disabled="item.is_hidden" @click="openPost(item)"><div v-if="item.images?.length && !item.is_hidden" class="card-image"><img :src="imageUrl(item.images[0].url)" :alt="`${item.title} · ${t.photoAlt}`" loading="lazy"></div><div v-else class="card-placeholder"><p class="card-preview">{{ item.body }}</p></div><div class="card-info"><h3>{{ item.title }}</h3><strong v-if="item.price != null" class="card-price">{{ formatPrice(item) }}</strong><div class="card-meta"><span>{{ formatDate(item.created_at) }}</span></div><small v-if="item.is_hidden">{{ t.hiddenPost }}</small></div></button><button class="delete-card" :disabled="actionBusy" @click="deletePost(item)">{{ t.deletePost }}</button></article></div></section><section class="profile-section"><p class="profile-label">{{ t.settings }}</p><div class="language-setting"><span class="menu-icon"><svg><use href="#i-globe"/></svg></span><div><strong>{{ t.language }}</strong><small>{{ t.languageHint }}</small></div><div class="language-toggle" :aria-label="t.language"><button :class="{ active: language === 'zh' }" :aria-pressed="language === 'zh'" @click="setLanguage('zh')" :disabled="languageBusy">中文</button><button :class="{ active: language === 'en' }" :aria-pressed="language === 'en'" @click="setLanguage('en')" :disabled="languageBusy">EN</button></div></div></section><p v-if="notice === 'languageError' || notice === 'errorAuth' || notice === 'actionError'" class="form-result" role="alert">{{ t[notice] }}</p><button v-if="user?.is_admin" class="menu-row admin-link" @click="navigate('admin')">{{ t.adminPanel }} →</button><section class="about"><strong>{{ t.about }}</strong><p>{{ t.aboutText }}</p></section></main></div>
+    <div v-else class="page inner-page"><header class="page-header compact-header"><h1>{{ t.profileTitle }}</h1></header><main class="profile-main"><section class="welcome-card"><div class="profile-avatar">{{ user ? (user.display_name || '?').slice(0, 1) : 'b' }}<span v-if="!user">.</span></div><div class="profile-identity"><h2>{{ user ? user.display_name : t.welcome }}</h2><p>{{ user ? user.email : t.welcomeText }}</p><button v-if="!user" @click="goAuth('me')">{{ t.login }} / {{ t.register }}</button><button v-else @click="logout" :disabled="busy">{{ t.logout }}</button><small v-if="notice" role="alert">{{ t[notice] }}</small></div><div v-if="user && myPostsState === 'ready'" class="profile-post-count"><strong>{{ myPosts.length }}</strong><span>{{ t.myPosts }}</span></div></section><section class="profile-section my-posts-section" aria-labelledby="my-posts-title"><h2 id="my-posts-title" class="profile-label">{{ t.myPosts }}</h2><p v-if="!authReady" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="!user" class="my-posts-message"><p>{{ t.myPostsLogin }}</p><button class="text-button" @click="goAuth('me')">{{ t.login }}</button></div><p v-else-if="myPostsState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="myPostsState === 'error'" class="my-posts-message" role="alert"><p>{{ t.myPostsError }}</p><button class="text-button" @click="loadMyPosts">{{ t.retry }}</button></div><div v-else-if="!myPosts.length" class="my-posts-message"><p>{{ t.myPostsEmpty }}</p><button class="text-button" @click="navigate('create')">{{ t.createFirst }}</button></div><div v-else class="post-grid"><article v-for="item in myPosts" :key="item.id" class="post-card"><button class="card-open" :disabled="item.is_hidden" @click="openPost(item)"><div v-if="item.images?.length && !item.is_hidden" class="card-image"><img :src="imageUrl(item.images[0].url)" :alt="`${item.title} · ${t.photoAlt}`" loading="lazy"></div><div v-else class="card-placeholder"><p class="card-preview">{{ item.body }}</p></div><div class="card-info"><h3>{{ item.title }}</h3><strong v-if="item.price != null" class="card-price">{{ formatPrice(item) }}</strong><div class="card-meta"><span>{{ formatDate(item.created_at) }}</span></div><small v-if="item.visibility === 'private'" class="private-indicator">{{ t.privateVisibility }}</small><small v-if="item.is_hidden">{{ t.hiddenPost }}</small></div></button><button class="delete-card" :disabled="actionBusy" @click="deletePost(item)">{{ t.deletePost }}</button></article></div></section><section class="profile-section"><p class="profile-label">{{ t.settings }}</p><div class="language-setting"><span class="menu-icon"><svg><use href="#i-globe"/></svg></span><div><strong>{{ t.language }}</strong><small>{{ t.languageHint }}</small></div><div class="language-toggle" :aria-label="t.language"><button :class="{ active: language === 'zh' }" :aria-pressed="language === 'zh'" @click="setLanguage('zh')" :disabled="languageBusy">中文</button><button :class="{ active: language === 'en' }" :aria-pressed="language === 'en'" @click="setLanguage('en')" :disabled="languageBusy">EN</button></div></div></section><p v-if="notice === 'languageError' || notice === 'errorAuth' || notice === 'actionError'" class="form-result" role="alert">{{ t[notice] }}</p><button v-if="user?.is_admin" class="menu-row admin-link" @click="navigate('admin')">{{ t.adminPanel }} →</button><section class="about"><strong>{{ t.about }}</strong><p>{{ t.aboutText }}</p></section></main></div>
     <nav class="bottom-nav" :aria-label="t.navigation"><button type="button" @click="navigate('home')" :class="{active: view === 'home' || view === 'detail'}" :aria-current="view === 'home' || view === 'detail' ? 'page' : undefined"><span class="nav-icon"><svg aria-hidden="true"><use href="#i-home"/></svg></span><span>{{ t.home }}</span></button><button type="button" @click="navigate('create')" :class="{active: view === 'create'}" :aria-current="view === 'create' ? 'page' : undefined"><span class="nav-create"><svg aria-hidden="true"><use href="#i-plus"/></svg></span><span>{{ t.create }}</span></button><button type="button" @click="navigate('me')" :class="{active: view === 'me' || view === 'auth' || view === 'admin'}" :aria-current="view === 'me' || view === 'auth' || view === 'admin' ? 'page' : undefined"><span class="nav-icon"><svg aria-hidden="true"><use href="#i-user"/></svg></span><span>{{ t.me }}</span></button></nav>
   </div>
+  <Teleport to="body">
+    <dialog id="editor-bottom-sheet" ref="editorSheet" class="editor-sheet" aria-modal="true" aria-labelledby="editor-sheet-title" @close="finishEditorSheet" @click="handleEditorBackdrop" @keydown="trapEditorSheetFocus">
+      <div v-if="sheetKind" class="editor-sheet-content">
+        <header class="editor-sheet-header">
+          <h2 id="editor-sheet-title">{{ sheetKind === 'visibility' ? t.visibilityLabel : t.addComponents }}</h2>
+          <button ref="sheetCloseButton" type="button" class="sheet-close" :aria-label="t.close" @click="closeEditorSheet"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+        </header>
+        <fieldset v-if="sheetKind === 'visibility'" class="sheet-options">
+          <legend class="visually-hidden">{{ t.visibilityLabel }}</legend>
+          <label class="sheet-option"><span>{{ t.publicVisibility }}</span><input v-model="visibility" name="post-visibility" type="radio" value="public" @change="notice = ''"></label>
+          <label class="sheet-option"><span>{{ t.privateVisibility }}</span><input v-model="visibility" name="post-visibility" type="radio" value="private" @change="notice = ''"></label>
+        </fieldset>
+        <div v-else class="sheet-options">
+          <label class="sheet-option"><span>{{ t.addContacts }}</span><input v-model="includeContacts" type="checkbox"></label>
+          <label class="sheet-option"><span>{{ t.addProduct }}</span><input v-model="isProduct" type="checkbox"></label>
+        </div>
+        <p v-if="sheetKind === 'visibility' && visibility === 'private' && !privatePostsAvailable" class="visibility-notice sheet-notice" role="status">{{ t.privateUnavailable }}</p>
+        <button type="button" class="sheet-done" @click="closeEditorSheet">{{ t.sheetDone }}</button>
+      </div>
+    </dialog>
+  </Teleport>
 </template>

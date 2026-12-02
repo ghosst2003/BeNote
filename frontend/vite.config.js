@@ -4,8 +4,77 @@ import vue from '@vitejs/plugin-vue'
 // Build with VITE_BASE_PATH=/benote/ when mounted below an existing site.
 const base = process.env.VITE_BASE_PATH || '/'
 if (!/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(base)) throw new Error('VITE_BASE_PATH must be an absolute path ending in /, for example /benote/')
+
+// Opt-in local preview only. Production owns the image files: use its existing
+// API for image reads and multipart publication, but keep all other APIs local.
+// A preview cookie is intentionally distinct from the ordinary local cookie.
+const remoteOrigin = process.env.BENOTE_REMOTE_IMAGE_ORIGIN
+const remotePrefix = `${base}__benote_remote_images__`
+let remoteTarget
+if (remoteOrigin) {
+  const parsed = new URL(remoteOrigin)
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+    throw new Error('BENOTE_REMOTE_IMAGE_ORIGIN must be an HTTPS origin without a path, credentials, query, or fragment')
+  }
+  remoteTarget = parsed.origin
+}
+
+const previewRemoteImages = {
+  name: 'benote-preview-remote-images',
+  apply: 'serve',
+  configureServer(server) {
+    if (!remoteTarget) return
+    server.middlewares.use((req, res, next) => {
+      const url = req.url || ''
+      // Only the middleware may direct a request into the private proxy route.
+      if (url.startsWith(remotePrefix)) { res.statusCode = 404; res.end(); return }
+      const path = url.split('?', 1)[0]
+      const imagePrefix = `${base}api/images/`
+      const imageId = path.startsWith(imagePrefix) ? path.slice(imagePrefix.length) : ''
+      const isImage = req.method === 'GET' && /^\d+$/.test(imageId)
+      const isUpload = req.method === 'POST' && path === `${base}api/posts/with-images`
+      if (!isImage && !isUpload) return next()
+      if (isUpload) {
+        // Never translate an arbitrary cross-site Origin into a trusted origin.
+        // Preview is intentionally limited to an HTTP loopback host.
+        const host = req.headers.host || ''
+        if (!/^(?:127\.0\.0\.1|localhost|\[::1\]):\d+$/i.test(host) || req.headers.origin !== `http://${host}`) {
+          res.statusCode = 403; res.end(); return
+        }
+        req.benoteTrustedPreviewUpload = true
+      }
+      req.url = remotePrefix + url.slice(base.length)
+      next()
+    })
+  },
+}
+
+const proxy = {}
+if (remoteTarget) {
+  proxy[remotePrefix] = {
+    target: remoteTarget,
+    changeOrigin: true,
+    rewrite: path => '/' + path.slice(remotePrefix.length),
+    configure(proxyServer) {
+      proxyServer.on('proxyReq', (proxyReq, req) => {
+        // Forward only the preview session, renamed for the production API.
+        const previewCookie = (req.headers.cookie || '').split(';').map(part => part.trim()).find(part => part.startsWith('benote_preview_session='))
+        if (previewCookie) proxyReq.setHeader('cookie', `benote_session=${previewCookie.slice('benote_preview_session='.length)}`)
+        else proxyReq.removeHeader('cookie')
+        if (req.benoteTrustedPreviewUpload) proxyReq.setHeader('origin', remoteTarget)
+      })
+      // The image and upload endpoints do not need to mutate preview cookies.
+      proxyServer.on('proxyRes', proxyRes => { delete proxyRes.headers['set-cookie'] })
+    },
+  }
+}
+proxy[`${base}api`] = {
+  target: process.env.BENOTE_API_PROXY || 'http://127.0.0.1:8000',
+  rewrite: path => path.replace(new RegExp(`^${base}api`), '/api'),
+}
+
 export default defineConfig({
   base,
-  plugins: [vue()],
-  server: { proxy: { [`${base}api`]: { target: process.env.BENOTE_API_PROXY || 'http://127.0.0.1:8000', rewrite: path => path.replace(new RegExp(`^${base}api`), '/api') } } },
+  plugins: [vue(), previewRemoteImages],
+  server: { proxy },
 })

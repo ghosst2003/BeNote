@@ -17,7 +17,7 @@ if not os.environ.get('DATABASE_URL'):
     os.environ['DATABASE_URL'] = f'sqlite:///{Path(tempfile.gettempdir()) / f"benote-test-{uuid.uuid4().hex}.db"}'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as app_module
-from app import AdminAction, Base, Comment, EmailToken, LoginSession, Post, PostImage, PostLike, Report, SessionLocal, User, app, engine
+from app import AdminAction, Base, Comment, EmailToken, LoginSession, Post, PostImage, PostPrivacy, PostLike, Report, SessionLocal, User, app, engine
 
 @pytest.fixture
 def clients(tmp_path, monkeypatch):
@@ -59,6 +59,7 @@ def clients(tmp_path, monkeypatch):
             db.execute(delete(Comment).where((Comment.user_id.in_(ids)) | (Comment.post_id.in_(post_ids))))
             db.execute(delete(PostLike).where((PostLike.user_id.in_(ids)) | (PostLike.post_id.in_(post_ids))))
             db.execute(delete(PostImage).where(PostImage.post_id.in_(post_ids)))
+            db.execute(delete(PostPrivacy).where(PostPrivacy.post_id.in_(post_ids)))
             db.execute(delete(Post).where(Post.user_id.in_(ids)))
             db.execute(delete(User).where(User.id.in_(ids)))
             db.commit()
@@ -148,6 +149,31 @@ def test_product_filter_applies_before_feed_limit(clients):
     assert products[0]['has_contacts'] is True and products[0]['phone'] is None
     assert visitor.get('/api/posts', params={'kind': 'other'}).status_code == 422
 
+@pytest.mark.parametrize('with_images', [False, True])
+def test_product_price_is_required(clients, with_images):
+    owner, _, suffix = clients
+    assert owner.post('/api/auth/register', json={
+        'email': f'price@{suffix}.example', 'password': 'strong-password', 'display_name': 'Price'
+    }).status_code == 201
+
+    def publish(payload):
+        if with_images:
+            return owner.post('/api/posts/with-images', data={'post': json.dumps(payload)},
+                              headers={'X-Requested-With': 'XMLHttpRequest'})
+        return owner.post('/api/posts', json=payload)
+
+    product = {'title': 'Product', 'body': 'For sale', 'kind': 'secondhand'}
+    for fields, code in (({}, 'PRICE_REQUIRED'), ({'price': None}, 'PRICE_REQUIRED'),
+                         ({'price': ''}, 'VALIDATION_ERROR'), ({'price': '  '}, 'VALIDATION_ERROR'),
+                         ({'price': '-1'}, 'VALIDATION_ERROR'), ({'price': '1.234'}, 'VALIDATION_ERROR')):
+        response = publish({**product, **fields})
+        assert response.status_code == 422
+        assert response.json()['detail']['code'] == code
+    assert owner.get('/api/me/posts').json() == []
+    assert publish({**product, 'price': '0'}).json()['price'] == 0
+    assert publish({**product, 'price': '12.34'}).json()['price'] == 12.34
+    assert publish({'title': 'Normal post', 'body': 'No price', 'kind': 'post'}).status_code == 201
+
 def test_my_posts_require_login_and_are_scoped_to_the_current_user(clients):
     owner, visitor, suffix = clients
     response = visitor.get('/api/me/posts')
@@ -162,7 +188,7 @@ def test_my_posts_require_login_and_are_scoped_to_the_current_user(clients):
     alice_one = owner.post('/api/posts', json={'title': 'Alice first', 'body': 'One'}).json()
     bob_post = visitor.post('/api/posts', json={'title': 'Bob post', 'body': 'Two'}).json()
     alice_two = owner.post('/api/posts', json={
-        'title': 'Alice second', 'body': 'Three', 'kind': 'secondhand', 'phone': '+357 12345678'
+        'title': 'Alice second', 'body': 'Three', 'kind': 'secondhand', 'price': '10', 'phone': '+357 12345678'
     }).json()
 
     response = owner.get('/api/me/posts')
@@ -180,6 +206,207 @@ def make_image(image_format='PNG'):
     content = io.BytesIO()
     Image.new('RGB', (4, 5), 'green').save(content, format=image_format)
     return content.getvalue()
+
+
+@pytest.mark.parametrize('with_images', [False, True])
+def test_selected_contact_component_requires_at_least_one_value(clients, with_images):
+    owner, _, suffix = clients
+    assert owner.post('/api/auth/register', json={
+        'email': f'contacts@{suffix}.example', 'password': 'strong-password', 'display_name': 'Contacts',
+    }).status_code == 201
+
+    def publish(payload, *, selected=True, image=False):
+        headers = {'X-Benote-Contacts-Enabled': '1'} if selected else {}
+        if with_images:
+            headers['X-Requested-With'] = 'XMLHttpRequest'
+            files = [('images', ('test.png', make_image(), 'image/png'))] if image else []
+            return owner.post('/api/posts/with-images', data={'post': json.dumps(payload)}, files=files, headers=headers)
+        return owner.post('/api/posts', json=payload, headers=headers)
+
+    basic = {'title': 'Contact test', 'body': 'Test body'}
+    for fields in ({}, {'phone': ' ', 'whatsapp': '\t', 'telegram': '\u2003'}):
+        response = publish({**basic, **fields}, image=with_images)
+        assert response.status_code == 422
+        assert response.json()['detail']['code'] == 'CONTACT_REQUIRED'
+    assert owner.get('/api/me/posts').json() == []
+    assert not app_module.UPLOAD_DIR.exists() or list(app_module.UPLOAD_DIR.iterdir()) == []
+
+    for field in ('phone', 'whatsapp', 'telegram'):
+        response = publish({**basic, field: '  example-contact  '})
+        assert response.status_code == 201
+        assert response.json()[field] == 'example-contact'
+
+    # Older clients omit the marker, and posts without contacts are still valid.
+    legacy = publish({**basic, 'phone': ' ', 'whatsapp': None, 'telegram': ''}, selected=False)
+    assert legacy.status_code == 201 and legacy.json()['has_contacts'] is False
+
+
+def test_private_post_is_only_accessible_to_its_author(clients, monkeypatch):
+    owner, visitor, suffix = clients
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', True)
+    for client, name in ((owner, 'Owner'), (visitor, 'Other')):
+        assert client.post('/api/auth/register', json={
+            'email': f'{name.lower()}@{suffix}.example', 'password': 'strong-password', 'display_name': name,
+        }).status_code == 201
+    assert owner.get('/api/capabilities').json() == {'private_posts': True}
+    result = owner.post('/api/posts/with-images',
+                        data={'post': json.dumps({'title': 'Private title', 'body': 'Secret content', 'visibility': 'private'})},
+                        files=[('images', ('private.png', make_image(), 'image/png'))],
+                        headers={'X-Requested-With': 'XMLHttpRequest'})
+    assert result.status_code == 201, result.text
+    post = result.json()
+    pid, image_url = post['id'], post['images'][0]['url']
+    assert post['visibility'] == 'private'
+    assert owner.get('/api/me/posts').json()[0]['visibility'] == 'private'
+    assert owner.get(f'/api/posts/{pid}').json()['title'] == 'Private title'
+    assert owner.get(image_url).content == make_image()
+    assert owner.post(f'/api/posts/{pid}/comments', json={'body': 'Private comment'}).status_code == 201
+    assert owner.get(f'/api/posts/{pid}/comments').json()[0]['body'] == 'Private comment'
+    assert owner.post(f'/api/posts/{pid}/like', json={}).status_code == 200
+    assert visitor.get(f'/api/posts/{pid}').status_code == 404
+    assert visitor.get(image_url).status_code == 404
+    assert visitor.get(f'/api/posts/{pid}/comments').status_code == 404
+    assert visitor.post(f'/api/posts/{pid}/comments', json={'body': 'No'}).status_code == 404
+    assert visitor.post(f'/api/posts/{pid}/like', json={}).status_code == 404
+    assert visitor.post(f'/api/posts/{pid}/reports', json={'reason': 'No'}).status_code == 404
+    assert visitor.delete(f'/api/posts/{pid}').status_code == 404
+    assert pid not in [p['id'] for p in visitor.get('/api/posts').json()]
+    with TestClient(app) as guest:
+        assert pid not in [p['id'] for p in guest.get('/api/posts').json()]
+        assert guest.get(f'/api/posts/{pid}').status_code == 404
+        assert guest.get(image_url).status_code == 404
+        assert guest.get(f'/api/posts/{pid}/comments').status_code == 404
+    with SessionLocal() as db:
+        admin = db.scalar(select(User).where(User.email == f'other@{suffix}.example'))
+        admin.is_admin = True
+        db.commit()
+    assert pid not in [p['id'] for p in visitor.get('/api/admin/posts').json()]
+    assert visitor.get(f'/api/admin/posts/{pid}').status_code == 404
+    assert visitor.patch(f'/api/admin/posts/{pid}', json={'value': True}).status_code == 404
+    assert visitor.get(image_url).status_code == 404
+    # Disabling creation must not disable protections on existing private data.
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', False)
+    assert visitor.get(f'/api/posts/{pid}').status_code == 404
+    assert visitor.get(image_url).status_code == 404
+    assert owner.post('/api/posts', json={'title': 'x', 'body': 'y', 'visibility': 'private'}).status_code == 503
+    assert owner.get(f'/api/posts/{pid}').status_code == 200
+
+def test_private_creation_rejects_nontransactional_mysql_storage(clients, monkeypatch):
+    owner, _, suffix = clients
+    assert owner.post('/api/auth/register', json={
+        'email': f'owner@{suffix}.example', 'password': 'strong-password', 'display_name': 'Owner',
+    }).status_code == 201
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', True)
+    monkeypatch.setattr(app_module, 'privacy_storage_transactional', lambda db: False)
+    response = owner.post('/api/posts', json={'title': 'Private', 'body': 'Secret', 'visibility': 'private'})
+    assert response.status_code == 503
+    assert owner.get('/api/me/posts').json() == []
+    assert owner.post('/api/posts', json={'title': 'Public', 'body': 'Body'}).status_code == 201
+
+
+def test_mysql_privacy_requires_transactional_tables():
+    from types import SimpleNamespace
+    class Result:
+        def __init__(self, rows): self.rows = rows
+        def all(self): return self.rows
+    class Database:
+        def __init__(self, rows): self.rows = rows
+        def get_bind(self): return SimpleNamespace(dialect=SimpleNamespace(name='mysql'))
+        def execute(self, query): return Result(self.rows)
+    good = [('posts', 'InnoDB'), ('post_images', 'InnoDB'), ('post_privacy', 'InnoDB')]
+    assert app_module.privacy_storage_transactional(Database(good)) is True
+    assert app_module.privacy_storage_transactional(Database(good[:-1])) is False
+    assert app_module.privacy_storage_transactional(Database([('posts', 'MyISAM'), *good[1:]])) is False
+
+def test_private_post_audit_records_are_hidden_from_other_admins(clients, monkeypatch):
+    owner, other, suffix = clients
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', True)
+    for client, name in ((owner, 'Owner'), (other, 'Other')):
+        assert client.post('/api/auth/register', json={
+            'email': f'{name.lower()}@{suffix}.example', 'password': 'strong-password', 'display_name': name,
+        }).status_code == 201
+    with SessionLocal() as db:
+        for user in db.scalars(select(User).where(User.email.like(f'%@{suffix}.example'))):
+            user.is_admin = True
+        db.commit()
+    private = owner.post('/api/posts', json={'title': 'Private', 'body': 'Secret', 'visibility': 'private'}).json()
+    pid = private['id']
+    report = owner.post(f'/api/posts/{pid}/reports', json={'reason': 'Private report'}).json()
+    rid = report['id']
+    assert owner.patch(f'/api/admin/posts/{pid}', json={'value': True}).status_code == 200
+    assert owner.patch(f'/api/admin/posts/{pid}', json={'value': False}).status_code == 200
+    assert owner.patch(f'/api/admin/reports/{rid}', json={'value': True}).status_code == 200
+    assert owner.patch(f'/api/admin/reports/{rid}', json={'value': False}).status_code == 200
+    assert other.get(f'/api/admin/reports/{rid}').status_code == 405  # No detail route is exposed.
+    assert other.patch(f'/api/admin/reports/{rid}', json={'value': True}).status_code == 404
+    assert rid not in [r['id'] for r in other.get('/api/admin/reports').json()]
+    own_actions = owner.get('/api/admin/actions').json()
+    owner_actions = {a['action'] for a in own_actions if a['target_id'] in (pid, rid)}
+    assert {'hide_post', 'restore_post', 'resolve_report', 'reopen_report'} <= owner_actions
+    actions = other.get('/api/admin/actions').json()
+    assert not any(a['target_id'] == pid and a['action'] in {'hide_post', 'restore_post'} for a in actions)
+    assert not any(a['target_id'] == rid and a['action'] in {'resolve_report', 'reopen_report'} for a in actions)
+
+def test_private_creation_fails_closed_on_legacy_schema(clients, monkeypatch):
+    owner, visitor, suffix = clients
+    assert owner.post('/api/auth/register', json={
+        'email': f'owner@{suffix}.example', 'password': 'strong-password', 'display_name': 'Owner',
+    }).status_code == 201
+    class LegacySchema:
+        def has_table(self, name):
+            assert name == 'post_privacy'
+            return False
+    monkeypatch.setattr(app_module, 'inspect', lambda bind: LegacySchema())
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', False)
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENFORCED', False)
+    assert owner.get('/api/capabilities').json() == {'private_posts': False}
+    public = owner.post('/api/posts', json={'title': 'Public', 'body': 'Body'})
+    assert public.status_code == 201 and public.json()['visibility'] == 'public'
+    assert visitor.get(f"/api/posts/{public.json()['id']}").status_code == 200
+    assert owner.post('/api/posts', json={'title': 'Private', 'body': 'Body', 'visibility': 'private'}).status_code == 503
+    assert owner.post('/api/posts/with-images', data={'post': json.dumps({'title': 'Private', 'body': 'Body', 'visibility': 'private'})},
+                      headers={'X-Requested-With': 'XMLHttpRequest'}).status_code == 503
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', True)
+    assert visitor.get('/api/posts').status_code == 503
+    # After enabling privacy, pausing creation must still fail closed if the table disappears.
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', False)
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENFORCED', True)
+    assert visitor.get('/api/posts').status_code == 503
+    assert owner.get('/api/capabilities').status_code == 503
+    assert owner.post('/api/posts', json={'title': 'Public', 'body': 'Body'}).status_code == 503
+
+def test_physically_legacy_database_remains_compatible(tmp_path):
+    import subprocess
+    script = r"""
+from fastapi.testclient import TestClient
+from sqlalchemy import inspect
+import app as module
+module.Base.metadata.create_all(module.engine, tables=[
+    table for table in module.Base.metadata.sorted_tables if table.name != 'post_privacy'
+])
+assert not inspect(module.engine).has_table('post_privacy')
+with module.SessionLocal() as db:
+    db.add(module.User(email='legacy@example.test', display_name='Legacy',
+        password_hash=module.hash_password('legacy-test-password'), email_verified=True))
+    db.commit()
+with TestClient(module.app) as client:
+    assert client.get('/api/posts').status_code == 200
+    assert client.get('/api/capabilities').json() == {'private_posts': False}
+    assert client.post('/api/auth/login', json={'email': 'legacy@example.test', 'password': 'legacy-test-password'}).status_code == 200
+    public = client.post('/api/posts', json={'title': 'Legacy public', 'body': 'Body'})
+    assert public.status_code == 201 and public.json()['visibility'] == 'public'
+    assert client.get('/api/posts/' + str(public.json()['id'])).status_code == 200
+    assert client.post('/api/posts', json={'title': 'Private', 'body': 'Body', 'visibility': 'private'}).status_code == 503
+    module.PRIVATE_POSTS_ENFORCED = True
+    assert client.get('/api/posts').status_code == 503
+    assert client.get('/api/capabilities').status_code == 503
+assert not inspect(module.engine).has_table('post_privacy')
+"""
+    env = dict(os.environ, DATABASE_URL=f'sqlite:///{tmp_path / "legacy.db"}',
+               PRIVATE_POSTS_ENABLED='false', PRIVATE_POSTS_ENFORCED='false', COOKIE_NAME='benote_session')
+    result = subprocess.run([sys.executable, '-c', script], cwd=Path(__file__).resolve().parents[1],
+                            env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
 
 def test_publish_images_are_public_but_contacts_remain_private(clients):
     owner, visitor, suffix = clients

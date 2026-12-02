@@ -24,14 +24,20 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, create_engine, select, func, delete, update
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, create_engine, select, func, delete, update, inspect, and_, or_, true, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 from starlette.datastructures import UploadFile
 
 DATABASE_URL = os.getenv('DATABASE_URL', 'mysql+pymysql://benote:benote@127.0.0.1:3306/benote?charset=utf8mb4')
 COOKIE_SECURE = os.getenv('COOKIE_SECURE', 'false').lower() == 'true'
-COOKIE_NAME = 'benote_session'
+COOKIE_NAME = os.getenv('COOKIE_NAME', 'benote_session')
+# Enable creation only after every public-serving process enforces privacy.
+# Read restrictions remain active whenever the table exists, even if disabled.
+PRIVATE_POSTS_ENABLED = os.getenv('PRIVATE_POSTS_ENABLED', 'false').lower() == 'true'
+# Set permanently once private data can exist; unlike the creation switch,
+# enforcement must remain on if creation is temporarily disabled.
+PRIVATE_POSTS_ENFORCED = os.getenv('PRIVATE_POSTS_ENFORCED', 'true').lower() == 'true'
 UPLOAD_DIR = Path(os.getenv('UPLOAD_DIR', str(Path(__file__).resolve().parent / 'uploads'))).resolve()
 IMAGE_FORMATS = {'JPEG': ('jpg', 'image/jpeg'), 'PNG': ('png', 'image/png'), 'WEBP': ('webp', 'image/webp')}
 engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args={'check_same_thread': False} if DATABASE_URL.startswith('sqlite') else {})
@@ -85,6 +91,11 @@ class Post(Base):
     is_hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default='0')
     is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default='0')
     images: Mapped[list['PostImage']] = relationship(order_by='PostImage.id', lazy='selectin')
+
+class PostPrivacy(Base):
+    __tablename__ = 'post_privacy'
+    __table_args__ = {'mysql_engine': 'InnoDB'}
+    post_id: Mapped[int] = mapped_column(ForeignKey('posts.id'), primary_key=True)
 
 class PostImage(Base):
     __tablename__ = 'post_images'
@@ -197,6 +208,7 @@ class CreatePost(BaseModel):
     title: str = Field(min_length=1, max_length=80)
     body: str = Field(min_length=1, max_length=10000)
     kind: Literal['post', 'secondhand'] = 'post'
+    visibility: Literal['public', 'private'] = 'public'
     price: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     currency: Literal['CNY', 'USD', 'EUR'] | None = None
     phone: str | None = Field(default=None, max_length=100)
@@ -262,7 +274,7 @@ def verify_password(password, stored):
 def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
-def current_user(benote_session: str | None = Cookie(default=None), db: Session = Depends(db_session)):
+def current_user(benote_session: str | None = Cookie(default=None, alias=COOKIE_NAME), db: Session = Depends(db_session)):
     if not benote_session or len(benote_session) > 200:
         return None
     record = db.get(LoginSession, token_hash(benote_session))
@@ -481,7 +493,7 @@ def update_me(data: LanguagePreference, user: User = Depends(require_user), db: 
     return public_user(user)
 
 @app.post('/api/auth/logout', status_code=204)
-def logout(response: Response, benote_session: str | None = Cookie(default=None), db: Session = Depends(db_session)):
+def logout(response: Response, benote_session: str | None = Cookie(default=None, alias=COOKIE_NAME), db: Session = Depends(db_session)):
     if benote_session and len(benote_session) <= 200:
         record = db.get(LoginSession, token_hash(benote_session))
         if record:
@@ -490,11 +502,58 @@ def logout(response: Response, benote_session: str | None = Cookie(default=None)
     response.delete_cookie(COOKIE_NAME, path='/', secure=COOKIE_SECURE, httponly=True, samesite='lax')
 
 
-def public_post(post, author_name, user, db):
+def privacy_table_available(db):
+    # Never infer privacy from a client-provided flag. A missing table is the
+    # legacy schema; once enabled, missing storage fails closed.
+    available = inspect(db.get_bind()).has_table('post_privacy')
+    if (PRIVATE_POSTS_ENABLED or PRIVATE_POSTS_ENFORCED) and not available:
+        error(503, 'PRIVATE_STORAGE_UNAVAILABLE')
+    return available
+
+def privacy_filter(user, available):
+    if not available:
+        return true()
+    private = select(PostPrivacy.post_id).where(PostPrivacy.post_id == Post.id).exists()
+    return or_(~private, Post.user_id == user.id) if user else ~private
+
+def privacy_storage_transactional(db):
+    dialect = db.get_bind().dialect.name
+    if dialect == 'sqlite':
+        return True
+    if dialect not in {'mysql', 'mariadb'}:
+        return False
+    # A failed private insert must never leave a visible post without its marker.
+    # INFORMATION_SCHEMA exposes metadata for the current database without
+    # requiring application credentials to hold database-level DDL privileges.
+    rows = db.execute(text("""SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('posts', 'post_images', 'post_privacy')""")).all()
+    engines = {name.lower(): (engine or '').lower() for name, engine in rows}
+    return all(engines.get(name) == 'innodb' for name in ('posts', 'post_images', 'post_privacy'))
+
+
+def check_private_creation(visibility, db):
+    available = privacy_table_available(db)
+    if visibility == 'private':
+        if not PRIVATE_POSTS_ENABLED or not available:
+            error(503, 'PRIVATE_POSTS_UNAVAILABLE')
+        if not privacy_storage_transactional(db):
+            error(503, 'PRIVATE_STORAGE_UNAVAILABLE')
+    return available
+
+@app.get('/api/capabilities')
+def capabilities(db: Session = Depends(db_session)):
+    available = privacy_table_available(db)
+    return {'private_posts': PRIVATE_POSTS_ENABLED and available}
+
+def public_post(post, author_name, user, db, privacy_available=None):
+    if privacy_available is None:
+        privacy_available = privacy_table_available(db)
+    is_private = bool(privacy_available and db.get(PostPrivacy, post.id))
     count = db.scalar(select(func.count()).select_from(PostLike).where(PostLike.post_id == post.id))
     liked = bool(user and db.scalar(select(PostLike.id).where(PostLike.post_id == post.id, PostLike.user_id == user.id)))
     return {'id': post.id, 'author_id': post.user_id, 'is_hidden': post.is_hidden, 'like_count': count, 'liked': liked, 'title': post.title, 'body': post.body, 'kind': post.kind,
             'price': float(post.price) if post.price is not None else None, 'currency': post.currency,
+            'visibility': 'private' if is_private else 'public',
             'has_contacts': any(value and value.strip() for value in (post.phone, post.whatsapp, post.telegram)),
             'phone': post.phone if user else None,
             'whatsapp': post.whatsapp if user else None,
@@ -504,36 +563,62 @@ def public_post(post, author_name, user, db):
 
 @app.get('/api/posts')
 def list_posts(kind: Literal['post', 'secondhand'] | None = None, user: User | None = Depends(current_user), db: Session = Depends(db_session)):
-    query = select(Post, User.display_name).join(User, Post.user_id == User.id).where(Post.is_hidden == False, Post.is_deleted == False, User.is_disabled == False)
+    available = privacy_table_available(db)
+    query = select(Post, User.display_name).join(User, Post.user_id == User.id).where(Post.is_hidden == False, Post.is_deleted == False, User.is_disabled == False, privacy_filter(user, available))
     if kind is not None:
         query = query.where(Post.kind == kind)
     rows = db.execute(query.order_by(Post.created_at.desc(), Post.id.desc()).limit(100)).all()
-    return [public_post(post, name, user, db) for post, name in rows]
+    return [public_post(post, name, user, db, available) for post, name in rows]
 
 @app.get('/api/me/posts')
 def list_my_posts(user: User = Depends(require_user), db: Session = Depends(db_session)):
+    available = privacy_table_available(db)
     posts = db.scalars(select(Post).where(Post.user_id == user.id, Post.is_deleted == False).order_by(Post.created_at.desc(), Post.id.desc())).all()
-    return [public_post(post, user.display_name, user, db) for post in posts]
+    return [public_post(post, user.display_name, user, db, available) for post in posts]
 
 @app.get('/api/posts/{post_id}')
 def get_post(post_id: int, user: User | None = Depends(current_user), db: Session = Depends(db_session)):
-    row = db.execute(select(Post, User.display_name).join(User, Post.user_id == User.id).where(Post.id == post_id, Post.is_hidden == False, Post.is_deleted == False, User.is_disabled == False)).first()
+    available = privacy_table_available(db)
+    row = db.execute(select(Post, User.display_name).join(User, Post.user_id == User.id).where(Post.id == post_id, Post.is_hidden == False, Post.is_deleted == False, User.is_disabled == False, privacy_filter(user, available))).first()
     if not row: error(404, 'POST_NOT_FOUND')
-    return public_post(row[0], row[1], user, db)
+    return public_post(row[0], row[1], user, db, available)
+
+def validate_selected_contacts(data: CreatePost, contacts_enabled: str | None):
+    # Older clients omit the header. The new composer signals an explicitly
+    # selected contacts component; Pydantic has already stripped whitespace.
+    if contacts_enabled == '1' and not any((data.phone, data.whatsapp, data.telegram)):
+        error(422, 'CONTACT_REQUIRED')
+
+def validate_product_price(data: CreatePost):
+    if data.kind == 'secondhand' and data.price is None:
+        error(422, 'PRICE_REQUIRED')
+
 
 @app.post('/api/posts', status_code=201)
-def create_post(data: CreatePost, user: User = Depends(require_user), db: Session = Depends(db_session)):
-    post = Post(**data.model_dump(), user_id=user.id)
+def create_post(data: CreatePost, x_benote_contacts_enabled: str | None = Header(default=None), user: User = Depends(require_user), db: Session = Depends(db_session)):
+    validate_selected_contacts(data, x_benote_contacts_enabled)
+    validate_product_price(data)
+    available = check_private_creation(data.visibility, db)
+    post = Post(**data.model_dump(exclude={'visibility'}), user_id=user.id)
     db.add(post)
+    db.flush()
+    if data.visibility == 'private':
+        db.add(PostPrivacy(post_id=post.id))
     db.commit()
     db.refresh(post)
-    return public_post(post, user.display_name, user, db)
+    return public_post(post, user.display_name, user, db, available)
 
 
 @app.get('/api/images/{image_id}')
 def get_image(image_id: int, user: User | None = Depends(current_user), db: Session = Depends(db_session)):
     image = db.get(PostImage, image_id)
-    if not image or not (user and user.is_admin) and not db.scalar(select(Post.id).join(User, Post.user_id == User.id).where(Post.id == image.post_id, Post.is_hidden == False, Post.is_deleted == False, User.is_disabled == False)):
+    available = privacy_table_available(db)
+    if not image:
+        error(404, 'IMAGE_NOT_FOUND')
+    query = select(Post.id).join(User, Post.user_id == User.id).where(Post.id == image.post_id, privacy_filter(user, available))
+    if not (user and user.is_admin):
+        query = query.where(Post.is_hidden == False, Post.is_deleted == False, User.is_disabled == False)
+    if not db.scalar(query):
         error(404, 'IMAGE_NOT_FOUND')
     path = UPLOAD_DIR / image.storage_name
     if not path.is_file():
@@ -551,6 +636,7 @@ def get_image(image_id: int, user: User | None = Depends(current_user), db: Sess
 async def create_post_with_images(
     request: Request,
     x_requested_with: str | None = Header(default=None),
+    x_benote_contacts_enabled: str | None = Header(default=None),
     user: User = Depends(require_user), db: Session = Depends(db_session),
 ):
     # A custom header prevents cross-site simple form submissions using a session cookie.
@@ -568,12 +654,17 @@ async def create_post_with_images(
         except ValidationError:
             error(422, 'VALIDATION_ERROR')
 
+        validate_selected_contacts(data, x_benote_contacts_enabled)
+        validate_product_price(data)
+        available = check_private_creation(data.visibility, db)
         written_paths = []
         try:
             UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-            record = Post(**data.model_dump(), user_id=user.id)
+            record = Post(**data.model_dump(exclude={'visibility'}), user_id=user.id)
             db.add(record)
             db.flush()
+            if data.visibility == 'private':
+                db.add(PostPrivacy(post_id=record.id))
             for upload in images:
                 name, media_type = await run_in_threadpool(store_image, upload, written_paths)
                 db.add(PostImage(post_id=record.id, storage_name=name, media_type=media_type))
@@ -584,7 +675,7 @@ async def create_post_with_images(
                 path.unlink(missing_ok=True)
             raise
     db.refresh(record)
-    return public_post(record, user.display_name, user, db)
+    return public_post(record, user.display_name, user, db, available)
 
 def store_image(upload, written_paths):
     # Pillow's decompression-bomb protection stays enabled for malicious images.
@@ -610,9 +701,11 @@ def store_image(upload, written_paths):
     return name, media_type
 
 # All public operations use the same visibility rule, including image retrieval.
-def visible_post(db, post_id):
+def visible_post(db, post_id, user=None):
+    available = privacy_table_available(db)
     post = db.scalar(select(Post).join(User, Post.user_id == User.id).where(
-        Post.id == post_id, Post.is_hidden == False, Post.is_deleted == False, User.is_disabled == False))
+        Post.id == post_id, Post.is_hidden == False, Post.is_deleted == False, User.is_disabled == False,
+        privacy_filter(user, available)))
     if not post: error(404, 'POST_NOT_FOUND')
     return post
 
@@ -620,13 +713,15 @@ def visible_post(db, post_id):
 def delete_post(post_id: int, user: User = Depends(require_user), db: Session = Depends(db_session)):
     post = db.get(Post, post_id)
     if not post or post.is_deleted: error(404, 'POST_NOT_FOUND')
+    if not db.scalar(select(Post.id).where(Post.id == post_id, privacy_filter(user, privacy_table_available(db)))):
+        error(404, 'POST_NOT_FOUND')
     if post.user_id != user.id: error(403, 'FORBIDDEN')
     post.is_deleted = True
     db.commit()
 
 @app.post('/api/posts/{post_id}/like')
 def like_post(post_id: int, user: User = Depends(require_user), db: Session = Depends(db_session)):
-    visible_post(db, post_id)
+    visible_post(db, post_id, user)
     if not db.scalar(select(PostLike.id).where(PostLike.post_id == post_id, PostLike.user_id == user.id)):
         db.add(PostLike(post_id=post_id, user_id=user.id))
         try: db.commit()
@@ -635,7 +730,7 @@ def like_post(post_id: int, user: User = Depends(require_user), db: Session = De
 
 @app.delete('/api/posts/{post_id}/like')
 def unlike_post(post_id: int, user: User = Depends(require_user), db: Session = Depends(db_session)):
-    visible_post(db, post_id)
+    visible_post(db, post_id, user)
     like = db.scalar(select(PostLike).where(PostLike.post_id == post_id, PostLike.user_id == user.id))
     if like:
         db.delete(like)
@@ -646,14 +741,14 @@ def comment_response(comment, name):
     return {'id': comment.id, 'author_name': name, 'body': comment.body, 'created_at': comment.created_at.isoformat() + 'Z'}
 
 @app.get('/api/posts/{post_id}/comments')
-def list_comments(post_id: int, db: Session = Depends(db_session)):
-    visible_post(db, post_id)
+def list_comments(post_id: int, user: User | None = Depends(current_user), db: Session = Depends(db_session)):
+    visible_post(db, post_id, user)
     rows = db.execute(select(Comment, User.display_name).join(User, Comment.user_id == User.id).where(Comment.post_id == post_id, User.is_disabled == False).order_by(Comment.id)).all()
     return [comment_response(comment, name) for comment, name in rows]
 
 @app.post('/api/posts/{post_id}/comments', status_code=201)
 def create_comment(post_id: int, data: TextInput, user: User = Depends(require_user), db: Session = Depends(db_session)):
-    visible_post(db, post_id)
+    visible_post(db, post_id, user)
     comment = Comment(post_id=post_id, user_id=user.id, body=data.body)
     db.add(comment)
     db.commit()
@@ -661,7 +756,7 @@ def create_comment(post_id: int, data: TextInput, user: User = Depends(require_u
 
 @app.post('/api/posts/{post_id}/reports', status_code=201)
 def create_report(post_id: int, data: ReportInput, user: User = Depends(require_user), db: Session = Depends(db_session)):
-    visible_post(db, post_id)
+    visible_post(db, post_id, user)
     report = Report(post_id=post_id, user_id=user.id, reason=data.reason)
     db.add(report)
     db.commit()
@@ -669,7 +764,8 @@ def create_report(post_id: int, data: ReportInput, user: User = Depends(require_
 
 @app.get('/api/admin/reports')
 def admin_reports(admin: User = Depends(require_admin), db: Session = Depends(db_session)):
-    reports = db.scalars(select(Report).order_by(Report.id.desc())).all()
+    available = privacy_table_available(db)
+    reports = db.scalars(select(Report).join(Post, Report.post_id == Post.id).where(privacy_filter(admin, available)).order_by(Report.id.desc())).all()
     return [{'id': r.id, 'post_id': r.post_id, 'user_id': r.user_id, 'reason': r.reason, 'status': r.status, 'created_at': r.created_at.isoformat() + 'Z'} for r in reports]
 
 def audit(db, admin, action, target_id):
@@ -678,7 +774,8 @@ def audit(db, admin, action, target_id):
 
 @app.patch('/api/admin/reports/{report_id}')
 def admin_report_status(report_id: int, data: StatusInput, admin: User = Depends(require_admin), db: Session = Depends(db_session)):
-    report = db.get(Report, report_id)
+    available = privacy_table_available(db)
+    report = db.scalar(select(Report).join(Post, Report.post_id == Post.id).where(Report.id == report_id, privacy_filter(admin, available)))
     if not report: error(404, 'REPORT_NOT_FOUND')
     report.status = 'resolved' if data.value else 'open'
     audit(db, admin, 'resolve_report' if data.value else 'reopen_report', report_id)
@@ -686,12 +783,14 @@ def admin_report_status(report_id: int, data: StatusInput, admin: User = Depends
 
 @app.get('/api/admin/posts')
 def admin_posts(admin: User = Depends(require_admin), db: Session = Depends(db_session)):
-    rows = db.execute(select(Post, User.display_name).join(User, Post.user_id == User.id).order_by(Post.id.desc())).all()
+    available = privacy_table_available(db)
+    rows = db.execute(select(Post, User.display_name).join(User, Post.user_id == User.id).where(privacy_filter(admin, available)).order_by(Post.id.desc())).all()
     return [{'id': p.id, 'title': p.title, 'author_name': name, 'is_hidden': p.is_hidden, 'is_deleted': p.is_deleted} for p, name in rows]
 
 @app.patch('/api/admin/posts/{post_id}')
 def admin_post_status(post_id: int, data: StatusInput, admin: User = Depends(require_admin), db: Session = Depends(db_session)):
-    post = db.get(Post, post_id)
+    available = privacy_table_available(db)
+    post = db.scalar(select(Post).where(Post.id == post_id, privacy_filter(admin, available)))
     if not post or post.is_deleted: error(404, 'POST_NOT_FOUND')
     post.is_hidden = data.value
     audit(db, admin, 'hide_post' if data.value else 'restore_post', post_id)
@@ -714,12 +813,25 @@ def admin_user_status(user_id: int, data: StatusInput, admin: User = Depends(req
 
 @app.get('/api/admin/actions')
 def admin_actions(admin: User = Depends(require_admin), db: Session = Depends(db_session)):
-    return [{'id': a.id, 'admin_id': a.admin_id, 'action': a.action, 'target_id': a.target_id, 'created_at': a.created_at.isoformat() + 'Z'} for a in db.scalars(select(AdminAction).order_by(AdminAction.id.desc())).all()]
+    available = privacy_table_available(db)
+    query = select(AdminAction)
+    if available:
+        others_private_post = select(PostPrivacy.post_id).join(Post, Post.id == PostPrivacy.post_id).where(
+            PostPrivacy.post_id == AdminAction.target_id, Post.user_id != admin.id).exists()
+        others_private_report = select(Report.id).join(Post, Post.id == Report.post_id).join(
+            PostPrivacy, PostPrivacy.post_id == Post.id).where(
+            Report.id == AdminAction.target_id, Post.user_id != admin.id).exists()
+        query = query.where(~or_(
+            and_(AdminAction.action.in_(['hide_post', 'restore_post']), others_private_post),
+            and_(AdminAction.action.in_(['resolve_report', 'reopen_report']), others_private_report),
+        ))
+    return [{'id': a.id, 'admin_id': a.admin_id, 'action': a.action, 'target_id': a.target_id, 'created_at': a.created_at.isoformat() + 'Z'} for a in db.scalars(query.order_by(AdminAction.id.desc())).all()]
 
 @app.get('/api/admin/posts/{post_id}')
 def admin_post_detail(post_id: int, admin: User = Depends(require_admin), db: Session = Depends(db_session)):
-    row = db.execute(select(Post, User.display_name).join(User, Post.user_id == User.id).where(Post.id == post_id)).first()
+    available = privacy_table_available(db)
+    row = db.execute(select(Post, User.display_name).join(User, Post.user_id == User.id).where(Post.id == post_id, privacy_filter(admin, available))).first()
     if not row: error(404, 'POST_NOT_FOUND')
-    result = public_post(row[0], row[1], admin, db)
+    result = public_post(row[0], row[1], admin, db, available)
     result['is_deleted'] = row[0].is_deleted
     return result

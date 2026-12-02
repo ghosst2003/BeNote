@@ -210,4 +210,101 @@
 .price-fields { align-items: stretch; }
 .price-fields input { min-width: 0; flex: 1; }
 .price-fields select { min-height: 46px; font-size: 16px; }
+.currency-select { position: relative; flex: 0 0 104px; }
+.price-fields .currency-select select { appearance: none; -webkit-appearance: none; width: 100%; height: 100%; padding: 0 34px 0 12px; }
+.currency-select svg { position: absolute; right: 12px; top: 50%; width: 16px; height: 16px; color: #8ca190; transform: translateY(-50%) rotate(270deg); pointer-events: none; }
+.currency-select select:focus-visible { outline: 3px solid #719182; outline-offset: 3px; }
 .price-help { margin-top: 8px; }
+
+/* A quiet, photo-first writing surface for creating a post. */
+.editor-page { background: #fff; }
+.editor-page-guest { background: var(--app-canvas); }
+.editor-header { display: flex; align-items: center; justify-content: space-between; min-height: calc(54px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 16px 0 9px; background: #fff; }
+.editor-header .editor-back { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; color: #60796a; }
+.editor-back svg { width: 25px; height: 25px; }
+.editor-main { padding: 0 16px 30px; }
+.editor-photos { padding: 3px 0 0; }
+.editor-photos .photo-picker { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+.editor-photos .photo-preview, .editor-photos .upload-tile { flex: 0 0 66px; width: 66px; height: 66px; aspect-ratio: 1; border-radius: 10px; }
+.editor-photos .upload-tile { padding: 0; border: 1px solid #e8eee7; background: #f4f7f3; color: #a7bbab; }
+.editor-photos .upload-tile svg { width: 30px; height: 30px; }
+.editor-photos .photo-preview img { display: block; }
+.editor-writing { margin-top: 13px; }
+.editor-main .editor-writing input:not([type=file]), .editor-main .editor-writing textarea { display: block; width: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--app-ink); }
+.editor-main .editor-writing input:not([type=file]):focus, .editor-main .editor-writing textarea:focus { background: transparent; }
+.editor-main .editor-writing input:not([type=file]):focus-visible, .editor-main .editor-writing textarea:focus-visible { outline: none; box-shadow: inset 0 -2px 0 #88a88f; }
+@media (forced-colors: active) {
+  .editor-main .editor-writing input:not([type=file]):focus-visible, .editor-main .editor-writing textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; box-shadow: none; }
+}
+.editor-main .editor-writing input:not([type=file]) { min-height: 28px; font-size: 18px; font-weight: 650; line-height: 1.4; }
+.editor-main .editor-writing textarea { min-height: clamp(180px, 30vh, 260px); margin-top: 10px; font-size: 16px; line-height: 1.7; resize: none; }
+.editor-main .editor-writing input::placeholder, .editor-main .editor-writing textarea::placeholder { color: #a5b4a7; opacity: 1; }
+.editor-main .editor-login { margin: 0 0 10px; }
+.editor-main .option-panel { margin: 0; padding: 7px 0; border: 0; border-top: 1px solid var(--app-line); border-radius: 0; background: transparent; box-shadow: none; }
+.editor-main label.option-toggle:not(.upload-tile) { margin: 0; color: #65786a; font-size: 14px; font-weight: 500; }
+.editor-main .option-fields { padding: 12px 0 15px; }
+.contact-required-hint { margin-top: 7px; }
+.contact-required-hint.form-result { color: #b85550; }
+.editor-main .compose-footer { padding-top: 2px; }
+
+/* Center the sign-in prompt while keeping the editor private to signed-in users. */
+.editor-auth-gate { min-height: calc(100dvh - 80px - env(safe-area-inset-bottom)); display: grid; place-items: center; padding: 24px; }
+.editor-login-gate { width: min(100%, 340px); display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0; padding: 0; background: transparent; font-size: 16px; text-align: center; }
+.editor-login-gate .text-button { flex: none; }
+
+/* Optional additions stay behind one compact entry in the editor. */
+.component-picker { border-top: 1px solid var(--app-line); border-bottom: 1px solid var(--app-line); }
+.component-trigger { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px 0; background: transparent; color: #65786a; font-size: 15px; text-align: left; }
+.component-trigger > span { flex: 1; }
+.component-trigger > svg { width: 20px; height: 20px; }
+.component-trigger .component-chevron { color: #a4b4a7; transform: rotate(180deg); }
+.component-trigger[aria-expanded="true"] .component-chevron { transform: rotate(270deg); }
+.component-options { padding: 3px 12px; margin: 0 0 12px; background: #f7faf6; border-radius: 10px; }
+.editor-main .component-options label.option-toggle:not(.upload-tile) { margin: 0; }
+.component-options .option-toggle + .option-toggle { border-top: 1px solid var(--app-line); }
+.component-details { padding: 14px 0 18px; border-bottom: 1px solid var(--app-line); }
+.component-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 5px; }
+.component-heading h2 { margin: 0; color: var(--app-ink); font-size: 15px; font-weight: 600; }
+.component-remove { min-height: 44px; padding: 4px 2px 4px 10px; background: transparent; color: #65786a; font-size: 13px; }
+
+/* Audience selection uses the same compact rows as components. */
+.visibility-picker { border-top: 1px solid var(--app-line); }
+.component-details + .visibility-picker { border-top: 0; }
+.visibility-options { margin: 0 0 12px; padding: 3px 12px; border: 0; border-radius: 10px; background: #f7faf6; }
+.editor-main .visibility-options label:not(.upload-tile) { display: flex; align-items: center; gap: 12px; min-height: 44px; margin: 0; color: #65786a; font-size: 14px; font-weight: 500; cursor: pointer; }
+.editor-main .visibility-options label + label { border-top: 1px solid var(--app-line); }
+.editor-main .visibility-options input[type=radio] { flex: none; width: 18px; height: 18px; margin: 0; padding: 0; accent-color: var(--app-green); }
+.visibility-notice { margin: 0 0 14px; color: #64786a; font-size: 13px; line-height: 1.55; }
+.private-indicator { display: inline-block; margin: 0 0 8px; color: #65786a; font-size: 12px; }
+
+/* The editor's selection panels are modal sheets on phone-sized screens. */
+.editor-sheet {
+  position: fixed;
+  inset: auto 0 0;
+  width: min(100%, 480px);
+  max-width: none;
+  max-height: calc(100dvh - 16px);
+  margin: 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 20px 20px 0 0;
+  background: #fff;
+  color: var(--app-ink);
+  box-shadow: 0 -8px 32px rgba(32, 59, 46, .14);
+  overflow: hidden;
+}
+.editor-sheet::backdrop { background: rgba(31, 45, 37, .42); }
+.editor-sheet[open] { animation: editor-sheet-enter .2s ease-out; }
+@keyframes editor-sheet-enter { from { transform: translateY(100%); } to { transform: translateY(0); } }
+.editor-sheet-content { max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain; padding: 10px 20px calc(18px + env(safe-area-inset-bottom)); }
+.editor-sheet-header { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; min-height: 48px; margin-bottom: 8px; }
+.editor-sheet-header h2 { grid-column: 2; margin: 0; color: var(--app-ink); font-size: 16px; font-weight: 650; text-align: center; }
+.sheet-close { display: grid; grid-column: 3; place-items: center; width: 44px; height: 44px; padding: 0; background: transparent; color: #788e7d; }
+.sheet-close svg { width: 20px; height: 20px; transform: rotate(45deg); }
+.sheet-options { margin: 0; padding: 0; border: 0; }
+.sheet-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 56px; padding: 8px 2px; color: #65786a; font-size: 15px; font-weight: 500; cursor: pointer; }
+.sheet-option + .sheet-option { border-top: 1px solid var(--app-line); }
+.sheet-option input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--app-green); }
+.sheet-notice { margin: 2px 0 12px; }
+.sheet-done { width: 100%; min-height: 48px; margin-top: 16px; padding: 10px 16px; border-radius: 14px; background: var(--app-green); color: #fff; font-size: 15px; font-weight: 650; }
+@media (prefers-reduced-motion: reduce) { .editor-sheet[open] { animation: none; } }
