@@ -5,3 +5,5 @@ backend/tests/__pycache__/
 __pycache__/
 .pytest_cache/
 /local-data/
+.DS_Store
+/book/

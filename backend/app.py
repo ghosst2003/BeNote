@@ -1,6 +1,7 @@
 """BeNote's initial API. Set DATABASE_URL to a dedicated MySQL database."""
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import BackgroundTasks, Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
@@ -38,6 +39,7 @@ PRIVATE_POSTS_ENABLED = os.getenv('PRIVATE_POSTS_ENABLED', 'false').lower() == '
 # Set permanently once private data can exist; unlike the creation switch,
 # enforcement must remain on if creation is temporarily disabled.
 PRIVATE_POSTS_ENFORCED = os.getenv('PRIVATE_POSTS_ENFORCED', 'true').lower() == 'true'
+POST_EDIT_ENABLED = os.getenv('POST_EDIT_ENABLED', 'true').lower() == 'true'
 UPLOAD_DIR = Path(os.getenv('UPLOAD_DIR', str(Path(__file__).resolve().parent / 'uploads'))).resolve()
 IMAGE_FORMATS = {'JPEG': ('jpg', 'image/jpeg'), 'PNG': ('png', 'image/png'), 'WEBP': ('webp', 'image/webp')}
 engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args={'check_same_thread': False} if DATABASE_URL.startswith('sqlite') else {})
@@ -91,6 +93,13 @@ class Post(Base):
     is_hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default='0')
     is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default='0')
     images: Mapped[list['PostImage']] = relationship(order_by='PostImage.id', lazy='selectin')
+
+class PostPublicId(Base):
+    """Stable random URL identifier; the integer primary key remains internal."""
+    __tablename__ = 'post_public_ids'
+    __table_args__ = {'mysql_engine': 'InnoDB'}
+    post_id: Mapped[int] = mapped_column(ForeignKey('posts.id', ondelete='CASCADE'), primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
 
 class PostPrivacy(Base):
     __tablename__ = 'post_privacy'
@@ -543,15 +552,55 @@ def check_private_creation(visibility, db):
 @app.get('/api/capabilities')
 def capabilities(db: Session = Depends(db_session)):
     available = privacy_table_available(db)
-    return {'private_posts': PRIVATE_POSTS_ENABLED and available}
+    return {'private_posts': PRIVATE_POSTS_ENABLED and available, 'post_edit': POST_EDIT_ENABLED and available}
 
-def public_post(post, author_name, user, db, privacy_available=None):
+def public_ids_table_available(db):
+    # Schema availability is cached only within this database session. A legacy
+    # database stays readable without writing to it or manufacturing unstable IDs.
+    if 'post_public_ids_available' not in db.info:
+        db.info['post_public_ids_available'] = inspect(db.connection()).has_table('post_public_ids')
+    return db.info['post_public_ids_available']
+
+
+def add_post_public_id(db, post_id):
+    if not public_ids_table_available(db):
+        return
+    dialect = db.get_bind().dialect.name
+    if dialect in {'mysql', 'mariadb'}:
+        rows = db.execute(text("""SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('posts', 'post_public_ids')""")).all()
+        engines = {name.lower(): (engine or '').lower() for name, engine in rows}
+        if any(engines.get(name) != 'innodb' for name in ('posts', 'post_public_ids')):
+            error(503, 'PUBLIC_IDS_STORAGE_UNAVAILABLE')
+    elif dialect != 'sqlite':
+        error(503, 'PUBLIC_IDS_STORAGE_UNAVAILABLE')
+    db.add(PostPublicId(post_id=post_id, public_id=secrets.token_hex(16)))
+
+
+def public_ids_for_posts(db, posts):
+    """Fetch one mapping batch per 500 posts, instead of one query per card."""
+    ids = [post.id for post in posts]
+    if not ids or not public_ids_table_available(db):
+        return {}
+    result = {}
+    for start in range(0, len(ids), 500):
+        result.update(db.execute(select(PostPublicId.post_id, PostPublicId.public_id)
+                                 .where(PostPublicId.post_id.in_(ids[start:start + 500]))).all())
+    return result
+
+
+def public_post(post, author_name, user, db, privacy_available=None, public_ids=None):
     if privacy_available is None:
         privacy_available = privacy_table_available(db)
     is_private = bool(privacy_available and db.get(PostPrivacy, post.id))
     count = db.scalar(select(func.count()).select_from(PostLike).where(PostLike.post_id == post.id))
     liked = bool(user and db.scalar(select(PostLike.id).where(PostLike.post_id == post.id, PostLike.user_id == user.id)))
-    return {'id': post.id, 'author_id': post.user_id, 'is_hidden': post.is_hidden, 'like_count': count, 'liked': liked, 'title': post.title, 'body': post.body, 'kind': post.kind,
+    if public_ids is None:
+        identifier = db.get(PostPublicId, post.id) if public_ids_table_available(db) else None
+        public_id = identifier.public_id if identifier else None
+    else:
+        public_id = public_ids.get(post.id)
+    return {'id': post.id, 'public_id': public_id, 'author_id': post.user_id, 'is_hidden': post.is_hidden, 'like_count': count, 'liked': liked, 'title': post.title, 'body': post.body, 'kind': post.kind,
             'price': float(post.price) if post.price is not None else None, 'currency': post.currency,
             'visibility': 'private' if is_private else 'public',
             'has_contacts': any(value and value.strip() for value in (post.phone, post.whatsapp, post.telegram)),
@@ -562,19 +611,53 @@ def public_post(post, author_name, user, db, privacy_available=None):
             'images': [{'id': image.id, 'url': f'/api/images/{image.id}'} for image in post.images]}
 
 @app.get('/api/posts')
-def list_posts(kind: Literal['post', 'secondhand'] | None = None, user: User | None = Depends(current_user), db: Session = Depends(db_session)):
+def list_posts(kind: Literal['post', 'secondhand'] | None = None, before_id: int | None = Query(default=None, ge=1), q: str | None = Query(default=None, max_length=100), user: User | None = Depends(current_user), db: Session = Depends(db_session)):
     available = privacy_table_available(db)
     query = select(Post, User.display_name).join(User, Post.user_id == User.id).where(Post.is_hidden == False, Post.is_deleted == False, User.is_disabled == False, privacy_filter(user, available))
     if kind is not None:
         query = query.where(Post.kind == kind)
+    keyword = q.strip() if q is not None else ''
+    if keyword:
+        # autoescape preserves LIKE metacharacters as literal input. Using an
+        # explicit escape character also makes backslashes literal on MySQL.
+        # Contact fields intentionally never participate in a search.
+        query = query.where(or_(Post.title.icontains(keyword, autoescape=True, escape='/'),
+                                Post.body.icontains(keyword, autoescape=True, escape='/')))
+    if before_id is not None:
+        # Apply the same visibility, category and search constraints to the
+        # cursor so it cannot reveal hidden or private posts' existence.
+        cursor = db.execute(query.with_only_columns(Post.created_at, Post.id).where(Post.id == before_id)).first()
+        if cursor is None:
+            error(404, 'POST_NOT_FOUND')
+        query = query.where(or_(Post.created_at < cursor.created_at,
+                                and_(Post.created_at == cursor.created_at, Post.id < cursor.id)))
     rows = db.execute(query.order_by(Post.created_at.desc(), Post.id.desc()).limit(100)).all()
-    return [public_post(post, name, user, db, available) for post, name in rows]
+    public_ids = public_ids_for_posts(db, [post for post, _ in rows])
+    return [public_post(post, name, user, db, available, public_ids) for post, name in rows]
 
 @app.get('/api/me/posts')
 def list_my_posts(user: User = Depends(require_user), db: Session = Depends(db_session)):
     available = privacy_table_available(db)
     posts = db.scalars(select(Post).where(Post.user_id == user.id, Post.is_deleted == False).order_by(Post.created_at.desc(), Post.id.desc())).all()
-    return [public_post(post, user.display_name, user, db, available) for post in posts]
+    public_ids = public_ids_for_posts(db, posts)
+    return [public_post(post, user.display_name, user, db, available, public_ids) for post in posts]
+
+@app.get('/api/public-posts/{public_id}')
+def get_public_post(public_id: str, user: User | None = Depends(current_user), db: Session = Depends(db_session)):
+    # A random identifier is not authorization: apply exactly the same access
+    # rules used by the legacy detail endpoint, including private/hidden posts.
+    if not re.fullmatch(r'[0-9a-f]{32}', public_id) or not public_ids_table_available(db):
+        error(404, 'POST_NOT_FOUND')
+    available = privacy_table_available(db)
+    row = db.execute(select(Post, User.display_name).join(User, Post.user_id == User.id)
+                     .join(PostPublicId, PostPublicId.post_id == Post.id)
+                     .where(PostPublicId.public_id == public_id, Post.is_hidden == False,
+                            Post.is_deleted == False, User.is_disabled == False,
+                            privacy_filter(user, available))).first()
+    if not row:
+        error(404, 'POST_NOT_FOUND')
+    return public_post(row[0], row[1], user, db, available)
+
 
 @app.get('/api/posts/{post_id}')
 def get_post(post_id: int, user: User | None = Depends(current_user), db: Session = Depends(db_session)):
@@ -594,6 +677,129 @@ def validate_product_price(data: CreatePost):
         error(422, 'PRICE_REQUIRED')
 
 
+def owned_editable_post(db: Session, post_id: int, user: User, *, lock: bool = False):
+    available = privacy_table_available(db)
+    query = select(Post).where(Post.id == post_id, Post.user_id == user.id,
+                               Post.is_hidden == False, Post.is_deleted == False,
+                               privacy_filter(user, available))
+    if lock:
+        query = query.with_for_update()
+    post = db.scalar(query)
+    if not post:
+        error(404, 'POST_NOT_FOUND')
+    return post, available
+
+
+def post_edit_revision(post: Post, private: bool, images=None):
+    # Hash only editable state. Likes and comments do not invalidate a draft.
+    state = {'title': post.title, 'body': post.body, 'kind': post.kind,
+             'price': str(post.price) if post.price is not None else None,
+             'currency': post.currency, 'phone': post.phone, 'whatsapp': post.whatsapp,
+             'telegram': post.telegram, 'private': private,
+             'images': [image.id for image in (post.images if images is None else images)]}
+    return hashlib.sha256(json.dumps(state, ensure_ascii=False, sort_keys=True,
+                                     separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
+@app.get('/api/posts/{post_id}/edit')
+def get_post_for_edit(post_id: int, user: User = Depends(require_user), db: Session = Depends(db_session)):
+    # The read-only editor remains available for local preview when saving is
+    # disabled; it never exposes anyone else's draft or hidden post.
+    post, available = owned_editable_post(db, post_id, user)
+    private = bool(available and db.get(PostPrivacy, post.id))
+    return {'post': public_post(post, user.display_name, user, db, available),
+            'revision': post_edit_revision(post, private)}
+
+
+@app.post('/api/posts/{post_id}/edit')
+async def edit_post(post_id: int, request: Request,
+                    x_requested_with: str | None = Header(default=None),
+                    x_benote_contacts_enabled: str | None = Header(default=None),
+                    user: User = Depends(require_user), db: Session = Depends(db_session)):
+    if not POST_EDIT_ENABLED:
+        error(503, 'POST_EDIT_UNAVAILABLE')
+    if x_requested_with != 'XMLHttpRequest':
+        error(403, 'INVALID_REQUEST')
+    async with request.form(max_files=float('inf')) as form:
+        encoded, keep_encoded, revision = form.get('post'), form.get('keep_images'), form.get('revision')
+        images = form.getlist('images')
+        if (not isinstance(encoded, str) or not isinstance(keep_encoded, str)
+                or not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{64}', revision)
+                or any(not isinstance(image, UploadFile) for image in images)):
+            error(422, 'VALIDATION_ERROR')
+        try:
+            data = CreatePost.model_validate_json(encoded)
+            keep_ids = json.loads(keep_encoded)
+            if (not isinstance(keep_ids, list) or any(type(i) is not int or i <= 0 for i in keep_ids)
+                    or len(set(keep_ids)) != len(keep_ids)):
+                raise ValueError('invalid image ids')
+        except (ValidationError, ValueError, TypeError):
+            error(422, 'VALIDATION_ERROR')
+        validate_selected_contacts(data, x_benote_contacts_enabled)
+        validate_product_price(data)
+        post, available = owned_editable_post(db, post_id, user, lock=True)
+        # A locking read is needed for the related rows as well: under MySQL's
+        # REPEATABLE READ, ordinary relationship loads can otherwise see a
+        # snapshot from before another editor released the post row lock.
+        marker = db.scalar(select(PostPrivacy).where(PostPrivacy.post_id == post.id).with_for_update()) if available else None
+        edit_images = db.scalars(select(PostImage).where(PostImage.post_id == post.id)
+                                 .order_by(PostImage.id).with_for_update()).all()
+        private = bool(marker)
+        if not hmac.compare_digest(revision, post_edit_revision(post, private, edit_images)):
+            error(409, 'EDIT_CONFLICT')
+        old_ids = [image.id for image in edit_images]
+        keep_set = set(keep_ids)
+        if [i for i in old_ids if i in keep_set] != keep_ids:
+            error(422, 'INVALID_IMAGES')
+        # All rows, markers and image records must commit atomically.
+        if not available or not privacy_storage_transactional(db):
+            error(503, 'PRIVATE_STORAGE_UNAVAILABLE')
+        if data.visibility == 'private' and not private:
+            check_private_creation('private', db)
+        removed = [image for image in edit_images if image.id not in keep_set]
+        written_paths = []
+        commit_started = False
+        try:
+            if images:
+                UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+            for upload in images:
+                name, media_type = await run_in_threadpool(store_image, upload, written_paths)
+                db.add(PostImage(post_id=post.id, storage_name=name, media_type=media_type))
+            values = data.model_dump(exclude={'visibility'})
+            if data.kind == 'post':
+                values['price'] = None
+                values['currency'] = None
+            for key, value in values.items():
+                setattr(post, key, value)
+            if data.visibility == 'private' and not private:
+                db.add(PostPrivacy(post_id=post.id))
+            elif data.visibility == 'public' and marker:
+                db.delete(marker)
+            for image in removed:
+                db.delete(image)
+            db.flush()
+            commit_started = True
+            db.commit()
+        except Exception:
+            db.rollback()
+            # A failed commit can have succeeded on the server before the
+            # connection failed. Keep files in this uncertain case: an orphan
+            # is safer than deleting an image referenced by a committed row.
+            if not commit_started:
+                for path in written_paths:
+                    try: path.unlink(missing_ok=True)
+                    except OSError: logging.warning('Could not remove a staged image after an edit failure.')
+            raise
+    # Only database-owned, generated image names may be removed; a cleanup
+    # failure leaves an inaccessible orphan rather than undoing committed data.
+    for image in removed:
+        if re.fullmatch(r'[0-9a-f]{48}\.(?:jpg|png|webp)', image.storage_name):
+            try: (UPLOAD_DIR / image.storage_name).unlink(missing_ok=True)
+            except OSError: logging.warning('Could not remove an obsolete post image.')
+    db.expire(post, ['images'])
+    return public_post(post, user.display_name, user, db, available)
+
+
 @app.post('/api/posts', status_code=201)
 def create_post(data: CreatePost, x_benote_contacts_enabled: str | None = Header(default=None), user: User = Depends(require_user), db: Session = Depends(db_session)):
     validate_selected_contacts(data, x_benote_contacts_enabled)
@@ -602,6 +808,7 @@ def create_post(data: CreatePost, x_benote_contacts_enabled: str | None = Header
     post = Post(**data.model_dump(exclude={'visibility'}), user_id=user.id)
     db.add(post)
     db.flush()
+    add_post_public_id(db, post.id)
     if data.visibility == 'private':
         db.add(PostPrivacy(post_id=post.id))
     db.commit()
@@ -663,6 +870,7 @@ async def create_post_with_images(
             record = Post(**data.model_dump(exclude={'visibility'}), user_id=user.id)
             db.add(record)
             db.flush()
+            add_post_public_id(db, record.id)
             if data.visibility == 'private':
                 db.add(PostPrivacy(post_id=record.id))
             for upload in images:

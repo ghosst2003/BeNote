@@ -6,7 +6,7 @@ const base = process.env.VITE_BASE_PATH || '/'
 if (!/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(base)) throw new Error('VITE_BASE_PATH must be an absolute path ending in /, for example /benote/')
 
 // Opt-in local preview only. Production owns the image files: use its existing
-// API for image reads and multipart publication, but keep all other APIs local.
+// API for image reads, multipart publication, and editing, but keep other APIs local.
 // A preview cookie is intentionally distinct from the ordinary local cookie.
 const remoteOrigin = process.env.BENOTE_REMOTE_IMAGE_ORIGIN
 const remotePrefix = `${base}__benote_remote_images__`
@@ -33,8 +33,11 @@ const previewRemoteImages = {
       const imageId = path.startsWith(imagePrefix) ? path.slice(imagePrefix.length) : ''
       const isImage = req.method === 'GET' && /^\d+$/.test(imageId)
       const isUpload = req.method === 'POST' && path === `${base}api/posts/with-images`
-      if (!isImage && !isUpload) return next()
-      if (isUpload) {
+      const postPrefix = `${base}api/posts/`
+      const editId = path.startsWith(postPrefix) && path.endsWith('/edit') ? path.slice(postPrefix.length, -'/edit'.length) : ''
+      const isEdit = req.method === 'POST' && /^\d+$/.test(editId)
+      if (!isImage && !isUpload && !isEdit) return next()
+      if (isUpload || isEdit) {
         // Never translate an arbitrary cross-site Origin into a trusted origin.
         // Preview is intentionally limited to an HTTP loopback host.
         const host = req.headers.host || ''
@@ -63,7 +66,7 @@ if (remoteTarget) {
         else proxyReq.removeHeader('cookie')
         if (req.benoteTrustedPreviewUpload) proxyReq.setHeader('origin', remoteTarget)
       })
-      // The image and upload endpoints do not need to mutate preview cookies.
+      // These endpoints do not need to mutate preview cookies.
       proxyServer.on('proxyRes', proxyRes => { delete proxyRes.headers['set-cookie'] })
     },
   }

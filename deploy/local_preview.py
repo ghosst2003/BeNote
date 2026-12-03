@@ -2,8 +2,8 @@
 
 This never deploys code or runs migrations. Local writes affect production. The
 separate preview cookie avoids sharing a login with other 127.0.0.1 previews.
-Image reads and all posts are proxied to the live service by the Vite
-development server; posting is handled by the deployed backend, not local FastAPI.
+Image reads, publication, and editing are proxied to the live service by the
+Vite development server; reading the edit form uses local FastAPI.
 If configured, SMTP sends real messages containing a local preview link.
 """
 from __future__ import annotations
@@ -116,6 +116,20 @@ def remote_privacy_settings(domain):
     except (urllib.error.URLError, OSError, ValueError, TypeError):
         return True, False
 
+
+def remote_post_edit_enabled(domain):
+    """Enable editing only when the live backend explicitly supports it."""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open('https://' + domain + '/api/capabilities', timeout=5) as response:
+            if response.status != 200:
+                return False
+            data = json.loads(response.read(65536))
+        return isinstance(data, dict) and data.get('post_edit') is True
+    except (urllib.error.URLError, OSError, ValueError, TypeError):
+        return False
+
+
 def wait_for_http(url, processes, *, expect_json=False):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     deadline = time.monotonic() + 45
@@ -225,9 +239,11 @@ def main():
         # Multipart publication goes to the live backend; only advertise private
         # creation locally when that backend confirms it can enforce privacy.
         private_enforced, private_ready = remote_privacy_settings(domain)
+        edit_ready = remote_post_edit_enabled(domain)
         backend_env.update(DATABASE_URL=db_url.render_as_string(hide_password=False), COOKIE_SECURE='false',
                            PRIVATE_POSTS_ENFORCED='true' if private_enforced else 'false',
                            PRIVATE_POSTS_ENABLED='true' if private_ready else 'false',
+                           POST_EDIT_ENABLED='true' if edit_ready else 'false',
                            COOKIE_NAME='benote_preview_session',
                            PUBLIC_BASE_URL=f'http://127.0.0.1:{args.frontend_port}/',
                            UPLOAD_DIR='/dev/null/benote-preview-uploads-disabled')
@@ -238,7 +254,8 @@ def main():
         backend_socket = None
         frontend_env = dict(clean_env)
         frontend_env.update(BENOTE_API_PROXY=f'http://127.0.0.1:{args.backend_port}',
-                            BENOTE_REMOTE_IMAGE_ORIGIN='https://' + domain, VITE_BASE_PATH='/')
+                            BENOTE_REMOTE_IMAGE_ORIGIN='https://' + domain, VITE_BASE_PATH='/',
+                            VITE_PUBLIC_SHARE_BASE='https://' + domain + '/')
         frontend_socket.close()
         frontend_socket = None
         frontend = subprocess.Popen(['node', str(vite), '--host', '127.0.0.1', '--port', str(args.frontend_port), '--strictPort'],

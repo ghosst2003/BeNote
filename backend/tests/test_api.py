@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,7 @@ if not os.environ.get('DATABASE_URL'):
     os.environ['DATABASE_URL'] = f'sqlite:///{Path(tempfile.gettempdir()) / f"benote-test-{uuid.uuid4().hex}.db"}'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as app_module
-from app import AdminAction, Base, Comment, EmailToken, LoginSession, Post, PostImage, PostPrivacy, PostLike, Report, SessionLocal, User, app, engine
+from app import AdminAction, Base, Comment, EmailToken, LoginSession, Post, PostImage, PostPrivacy, PostPublicId, PostLike, Report, SessionLocal, User, app, engine
 
 @pytest.fixture
 def clients(tmp_path, monkeypatch):
@@ -59,6 +60,7 @@ def clients(tmp_path, monkeypatch):
             db.execute(delete(Comment).where((Comment.user_id.in_(ids)) | (Comment.post_id.in_(post_ids))))
             db.execute(delete(PostLike).where((PostLike.user_id.in_(ids)) | (PostLike.post_id.in_(post_ids))))
             db.execute(delete(PostImage).where(PostImage.post_id.in_(post_ids)))
+            db.execute(delete(PostPublicId).where(PostPublicId.post_id.in_(post_ids)))
             db.execute(delete(PostPrivacy).where(PostPrivacy.post_id.in_(post_ids)))
             db.execute(delete(Post).where(Post.user_id.in_(ids)))
             db.execute(delete(User).where(User.id.in_(ids)))
@@ -148,6 +150,153 @@ def test_product_filter_applies_before_feed_limit(clients):
     assert products[0]['price'] == 99.99 and products[0]['currency'] == 'EUR'
     assert products[0]['has_contacts'] is True and products[0]['phone'] is None
     assert visitor.get('/api/posts', params={'kind': 'other'}).status_code == 422
+
+def test_feed_cursor_paginates_tied_timestamps_without_duplicates(clients):
+    owner, visitor, suffix = clients
+    email = f'alice@{suffix}.example'
+    assert owner.post('/api/auth/register', json={
+        'email': email, 'password': 'strong-password', 'display_name': 'Alice'
+    }).status_code == 201
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.email == email))
+        rows = [Post(user_id=user.id, title=f'Post {i}', body='Body', kind='post',
+                     created_at=datetime(2026, 1, 1)) for i in range(103)]
+        db.add_all(rows)
+        db.commit()
+        ids = [row.id for row in rows]
+
+    first = visitor.get('/api/posts')
+    assert first.status_code == 200
+    assert [post['id'] for post in first.json()] == ids[::-1][:100]
+    # A new item at the top after page one must not repeat or skip an older item.
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.email == email))
+        db.add(Post(user_id=user.id, title='New', body='Body', kind='post', created_at=datetime(2026, 1, 2)))
+        db.commit()
+    second = visitor.get('/api/posts', params={'before_id': first.json()[-1]['id']})
+    assert second.status_code == 200
+    assert [post['id'] for post in second.json()] == ids[::-1][100:]
+    assert visitor.get('/api/posts', params={'before_id': second.json()[-1]['id']}).json() == []
+
+def test_feed_cursor_cannot_expose_private_or_hidden_posts(clients, monkeypatch):
+    owner, visitor, suffix = clients
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', True)
+    for client, name in ((owner, 'Owner'), (visitor, 'Other')):
+        assert client.post('/api/auth/register', json={
+            'email': f'{name.lower()}@{suffix}.example', 'password': 'strong-password', 'display_name': name
+        }).status_code == 201
+    private = owner.post('/api/posts', json={'title': 'Private', 'body': 'Body', 'visibility': 'private'}).json()
+    hidden = owner.post('/api/posts', json={'title': 'Hidden', 'body': 'Body'}).json()
+    with SessionLocal() as db:
+        db.get(Post, hidden['id']).is_hidden = True
+        db.commit()
+    for anchor in (private['id'], hidden['id'], 2_000_000_000):
+        response = visitor.get('/api/posts', params={'before_id': anchor})
+        assert response.status_code == 404
+        assert response.json()['detail']['code'] == 'POST_NOT_FOUND'
+    assert owner.get('/api/posts', params={'before_id': private['id']}).status_code == 200
+    assert owner.get('/api/posts', params={'before_id': hidden['id']}).status_code == 404
+    assert visitor.get('/api/posts', params={'before_id': 0}).status_code == 422
+
+def test_search_matches_title_or_body_and_treats_wildcards_as_literals(clients):
+    owner, visitor, suffix = clients
+    email = f'search@{suffix}.example'
+    assert owner.post('/api/auth/register', json={
+        'email': email, 'password': 'strong-password', 'display_name': 'Search'
+    }).status_code == 201
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.email == email))
+        rows = [
+            Post(user_id=user.id, title='出售二手自行车', body='状态很好', kind='post'),
+            Post(user_id=user.id, title='Used item', body='A Bicycle for sale', kind='post'),
+            Post(user_id=user.id, title='Special 100%_\\ deal', body='Sale', kind='post'),
+            Post(user_id=user.id, title='Special 100AB deal', body='Sale', kind='post'),
+            Post(user_id=user.id, title='Contact only', body='Nothing here', kind='post',
+                 phone='secret-phone', whatsapp='secret-whatsapp', telegram='secret-telegram'),
+        ]
+        db.add_all(rows)
+        db.commit()
+        chinese, english, special, decoy, contact = [post.id for post in rows]
+
+    def search(query):
+        response = visitor.get('/api/posts', params={'q': query})
+        assert response.status_code == 200
+        return [post['id'] for post in response.json()]
+
+    assert search(' 自行车 ') == [chinese]
+    assert search('bicy') == [english]
+    assert search('%') == [special]
+    assert search('_') == [special]
+    assert search('\\') == [special]
+    assert search('%_\\') == [special]
+    assert search('100AB') == [decoy]
+    for query in ('secret-phone', 'secret-whatsapp', 'secret-telegram', "' OR 1=1 --"):
+        assert search(query) == []
+    assert contact in search('Contact')
+    assert search('  ') == [post['id'] for post in visitor.get('/api/posts').json()]
+    assert visitor.get('/api/posts', params={'q': 'x' * 101}).status_code == 422
+
+def test_search_respects_private_hidden_deleted_and_disabled_authors(clients):
+    owner, visitor, suffix = clients
+    owner_email = f'owner@{suffix}.example'
+    other_email = f'other@{suffix}.example'
+    for client, email in ((owner, owner_email), (visitor, other_email)):
+        assert client.post('/api/auth/register', json={
+            'email': email, 'password': 'strong-password', 'display_name': 'Member'
+        }).status_code == 201
+    with SessionLocal() as db:
+        owner_user = db.scalar(select(User).where(User.email == owner_email))
+        disabled_user = User(email=f'disabled@{suffix}.example', display_name='Disabled',
+                             password_hash='unused', is_disabled=True)
+        db.add(disabled_user)
+        db.flush()
+        rows = [
+            Post(user_id=owner_user.id, title='target public', body='Text', kind='post'),
+            Post(user_id=owner_user.id, title='target private', body='Text', kind='post'),
+            Post(user_id=owner_user.id, title='target hidden', body='Text', kind='post', is_hidden=True),
+            Post(user_id=owner_user.id, title='target deleted', body='Text', kind='post', is_deleted=True),
+            Post(user_id=disabled_user.id, title='target disabled', body='Text', kind='post'),
+        ]
+        db.add_all(rows)
+        db.flush()
+        public, private, hidden, deleted, disabled = [row.id for row in rows]
+        db.add(PostPrivacy(post_id=private))
+        db.commit()
+
+    with TestClient(app) as guest:
+        assert [p['id'] for p in guest.get('/api/posts', params={'q': 'target'}).json()] == [public]
+        assert guest.get('/api/posts', params={'q': 'target', 'before_id': private}).status_code == 404
+    assert [p['id'] for p in visitor.get('/api/posts', params={'q': 'target'}).json()] == [public]
+    assert visitor.get('/api/posts', params={'q': 'target', 'before_id': private}).status_code == 404
+    assert [p['id'] for p in owner.get('/api/posts', params={'q': 'target'}).json()] == [private, public]
+    for anchor in (hidden, deleted, disabled):
+        assert owner.get('/api/posts', params={'q': 'target', 'before_id': anchor}).status_code == 404
+    assert owner.get('/api/posts', params={'q': 'private', 'before_id': public}).status_code == 404
+
+def test_search_paginates_matching_posts_before_limit(clients):
+    owner, visitor, suffix = clients
+    email = f'pages@{suffix}.example'
+    assert owner.post('/api/auth/register', json={
+        'email': email, 'password': 'strong-password', 'display_name': 'Pages'
+    }).status_code == 201
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.email == email))
+        matching = [Post(user_id=user.id, title=f'needle {i}', body='Text', kind='post',
+                         created_at=datetime(2026, 1, 1)) for i in range(103)]
+        # Newer unrelated posts must not consume the 100-result search limit.
+        unrelated = [Post(user_id=user.id, title=f'other {i}', body='Text', kind='post',
+                          created_at=datetime(2026, 1, 2)) for i in range(101)]
+        db.add_all(matching + unrelated)
+        db.commit()
+        ids = [row.id for row in matching]
+
+    first = visitor.get('/api/posts', params={'q': 'needle'})
+    assert first.status_code == 200
+    assert [post['id'] for post in first.json()] == ids[::-1][:100]
+    second = visitor.get('/api/posts', params={'q': 'needle', 'before_id': first.json()[-1]['id']})
+    assert second.status_code == 200
+    assert [post['id'] for post in second.json()] == ids[::-1][100:]
+    assert visitor.get('/api/posts', params={'q': 'needle', 'before_id': second.json()[-1]['id']}).json() == []
 
 @pytest.mark.parametrize('with_images', [False, True])
 def test_product_price_is_required(clients, with_images):
@@ -248,7 +397,7 @@ def test_private_post_is_only_accessible_to_its_author(clients, monkeypatch):
         assert client.post('/api/auth/register', json={
             'email': f'{name.lower()}@{suffix}.example', 'password': 'strong-password', 'display_name': name,
         }).status_code == 201
-    assert owner.get('/api/capabilities').json() == {'private_posts': True}
+    assert owner.get('/api/capabilities').json() == {'private_posts': True, 'post_edit': True}
     result = owner.post('/api/posts/with-images',
                         data={'post': json.dumps({'title': 'Private title', 'body': 'Secret content', 'visibility': 'private'})},
                         files=[('images', ('private.png', make_image(), 'image/png'))],
@@ -354,12 +503,12 @@ def test_private_creation_fails_closed_on_legacy_schema(clients, monkeypatch):
     }).status_code == 201
     class LegacySchema:
         def has_table(self, name):
-            assert name == 'post_privacy'
+            assert name in {'post_privacy', 'post_public_ids'}
             return False
     monkeypatch.setattr(app_module, 'inspect', lambda bind: LegacySchema())
     monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', False)
     monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENFORCED', False)
-    assert owner.get('/api/capabilities').json() == {'private_posts': False}
+    assert owner.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False}
     public = owner.post('/api/posts', json={'title': 'Public', 'body': 'Body'})
     assert public.status_code == 201 and public.json()['visibility'] == 'public'
     assert visitor.get(f"/api/posts/{public.json()['id']}").status_code == 200
@@ -391,7 +540,7 @@ with module.SessionLocal() as db:
     db.commit()
 with TestClient(module.app) as client:
     assert client.get('/api/posts').status_code == 200
-    assert client.get('/api/capabilities').json() == {'private_posts': False}
+    assert client.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False}
     assert client.post('/api/auth/login', json={'email': 'legacy@example.test', 'password': 'legacy-test-password'}).status_code == 200
     public = client.post('/api/posts', json={'title': 'Legacy public', 'body': 'Body'})
     assert public.status_code == 201 and public.json()['visibility'] == 'public'
@@ -580,3 +729,296 @@ def test_upgrade_existing_schema_twice_preserves_data(tmp_path):
         assert db.execute(text('SELECT title, is_hidden, is_deleted FROM posts')).one() == ('Old title', 0, 0)
         assert db.execute(text('SELECT language, is_admin, is_disabled, email_verified FROM users')).one() == (None, 0, 0, 1)
     old.dispose()
+
+
+def _edit_request(client, post_id, revision, payload, keep_images=(), *, files=(), headers=None):
+    request_headers = {'X-Requested-With': 'XMLHttpRequest'}
+    if headers:
+        request_headers.update(headers)
+    return client.post(f'/api/posts/{post_id}/edit',
+                       data={'post': json.dumps(payload), 'keep_images': json.dumps(list(keep_images)),
+                             'revision': revision}, files=list(files), headers=request_headers)
+
+
+def _register_edit_user(client, name, suffix):
+    response = client.post('/api/auth/register', json={
+        'email': f'{name}@{suffix}.example', 'password': 'strong-password', 'display_name': name,
+    })
+    assert response.status_code == 201, response.text
+
+
+def test_edit_requires_author_and_rejects_hidden_or_deleted_posts(clients, monkeypatch):
+    owner, other, suffix = clients
+    _register_edit_user(owner, 'author', suffix)
+    _register_edit_user(other, 'other', suffix)
+    payload = {'title': 'Original', 'body': 'Original body'}
+    post = owner.post('/api/posts', json=payload).json()
+    post_id = post['id']
+    revision = owner.get(f'/api/posts/{post_id}/edit').json()['revision']
+    assert other.get(f'/api/posts/{post_id}/edit').status_code == 404
+    assert _edit_request(other, post_id, revision, payload).status_code == 404
+    with TestClient(app) as guest:
+        assert guest.get(f'/api/posts/{post_id}/edit').status_code == 401
+        assert _edit_request(guest, post_id, revision, payload).status_code == 401
+    assert owner.post(f'/api/posts/{post_id}/edit', data={
+        'post': json.dumps(payload), 'keep_images': '[]', 'revision': revision,
+    }).status_code == 403
+    monkeypatch.setattr(app_module, 'POST_EDIT_ENABLED', False)
+    assert owner.get(f'/api/posts/{post_id}/edit').status_code == 200
+    blocked = _edit_request(owner, post_id, revision, payload)
+    assert blocked.status_code == 503 and blocked.json()['detail']['code'] == 'POST_EDIT_UNAVAILABLE'
+    monkeypatch.setattr(app_module, 'POST_EDIT_ENABLED', True)
+    with SessionLocal() as db:
+        db.get(Post, post_id).is_hidden = True
+        db.commit()
+    assert owner.get(f'/api/posts/{post_id}/edit').status_code == 404
+    assert _edit_request(owner, post_id, revision, payload).status_code == 404
+    with SessionLocal() as db:
+        record = db.get(Post, post_id)
+        record.is_hidden = False
+        record.is_deleted = True
+        db.commit()
+    assert owner.get(f'/api/posts/{post_id}/edit').status_code == 404
+    assert _edit_request(owner, post_id, revision, payload).status_code == 404
+
+
+def test_edit_validates_inputs_and_rejects_stale_revision(clients):
+    owner, _, suffix = clients
+    _register_edit_user(owner, 'author', suffix)
+    payload = {'title': 'Original', 'body': 'Text'}
+    post_id = owner.post('/api/posts', json=payload).json()['id']
+    revision = owner.get(f'/api/posts/{post_id}/edit').json()['revision']
+    contact_headers = {'X-Benote-Contacts-Enabled': '1'}
+    for contact in ({}, {'phone': ' ', 'whatsapp': '\t', 'telegram': ''}):
+        response = _edit_request(owner, post_id, revision, {**payload, **contact}, headers=contact_headers)
+        assert response.status_code == 422 and response.json()['detail']['code'] == 'CONTACT_REQUIRED'
+    for price in (None, '', '-1', '1.234'):
+        response = _edit_request(owner, post_id, revision, {**payload, 'kind': 'secondhand', 'price': price})
+        assert response.status_code == 422
+    assert owner.get(f'/api/posts/{post_id}/edit').json()['revision'] == revision
+    edited = {**payload, 'title': 'Changed', 'kind': 'secondhand', 'price': '0', 'currency': 'EUR', 'telegram': '@author'}
+    response = _edit_request(owner, post_id, revision, edited, headers=contact_headers)
+    assert response.status_code == 200, response.text
+    assert response.json()['price'] == 0 and response.json()['telegram'] == '@author'
+    conflict = _edit_request(owner, post_id, revision, {**payload, 'title': 'Stale'})
+    assert conflict.status_code == 409 and conflict.json()['detail']['code'] == 'EDIT_CONFLICT'
+    assert owner.get(f'/api/posts/{post_id}').json()['title'] == 'Changed'
+
+
+def test_edit_privacy_switch_protects_post_and_image(clients, monkeypatch):
+    owner, other, suffix = clients
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', True)
+    _register_edit_user(owner, 'author', suffix)
+    _register_edit_user(other, 'other', suffix)
+    payload = {'title': 'Public', 'body': 'Text', 'visibility': 'public'}
+    response = owner.post('/api/posts/with-images', data={'post': json.dumps(payload)},
+                          files=[('images', ('book.png', make_image(), 'image/png'))],
+                          headers={'X-Requested-With': 'XMLHttpRequest'})
+    assert response.status_code == 201, response.text
+    post = response.json()
+    post_id, image = post['id'], post['images'][0]
+    revision = owner.get(f'/api/posts/{post_id}/edit').json()['revision']
+    response = _edit_request(owner, post_id, revision, {**payload, 'visibility': 'private'}, [image['id']])
+    assert response.status_code == 200, response.text
+    assert response.json()['visibility'] == 'private'
+    assert other.get(f'/api/posts/{post_id}').status_code == 404
+    assert other.get(image['url']).status_code == 404
+    assert post_id not in [item['id'] for item in other.get('/api/posts').json()]
+    assert owner.get(image['url']).content == make_image()
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', False)
+    revision = owner.get(f'/api/posts/{post_id}/edit').json()['revision']
+    response = _edit_request(owner, post_id, revision, {**payload, 'visibility': 'private', 'title': 'Edited privately'}, [image['id']])
+    assert response.status_code == 200, response.text
+    revision = owner.get(f'/api/posts/{post_id}/edit').json()['revision']
+    response = _edit_request(owner, post_id, revision, payload, [image['id']])
+    assert response.status_code == 200, response.text
+    assert other.get(f'/api/posts/{post_id}').status_code == 200
+    assert other.get(image['url']).content == make_image()
+    revision = owner.get(f'/api/posts/{post_id}/edit').json()['revision']
+    assert _edit_request(owner, post_id, revision, {**payload, 'visibility': 'private'}, [image['id']]).status_code == 503
+
+
+def test_edit_images_are_atomic_and_only_allow_own_existing_images(clients):
+    owner, other, suffix = clients
+    _register_edit_user(owner, 'author', suffix)
+    _register_edit_user(other, 'other', suffix)
+    payload = {'title': 'Books', 'body': 'Two photos'}
+    def create(client, count):
+        result = client.post('/api/posts/with-images', data={'post': json.dumps(payload)},
+                             files=[('images', (f'{i}.png', make_image(), 'image/png')) for i in range(count)],
+                             headers={'X-Requested-With': 'XMLHttpRequest'})
+        assert result.status_code == 201, result.text
+        return result.json()
+    post = create(owner, 2)
+    foreign = create(other, 1)['images'][0]
+    post_id = post['id']
+    first, second = post['images']
+    revision = owner.get(f'/api/posts/{post_id}/edit').json()['revision']
+    original_files = {p.name: p.read_bytes() for p in app_module.UPLOAD_DIR.iterdir()}
+    for ids in ([second['id'], first['id']], [first['id'], first['id']], [first['id'], foreign['id']]):
+        assert _edit_request(owner, post_id, revision, payload, ids).status_code == 422
+    bad_files = [('images', ('ok.png', make_image(), 'image/png')),
+                 ('images', ('fake.png', b'not an image', 'image/png'))]
+    response = _edit_request(owner, post_id, revision, {**payload, 'title': 'Must roll back'}, [first['id']], files=bad_files)
+    assert response.status_code == 422 and response.json()['detail']['code'] == 'INVALID_IMAGE'
+    assert {p.name: p.read_bytes() for p in app_module.UPLOAD_DIR.iterdir()} == original_files
+    state = owner.get(f'/api/posts/{post_id}/edit').json()
+    assert state['revision'] == revision and state['post']['title'] == 'Books'
+    assert state['post']['images'] == post['images']
+    response = _edit_request(owner, post_id, revision, {**payload, 'title': 'Updated'}, [first['id']],
+                             files=[('images', ('new.jpg', make_image('JPEG'), 'image/jpeg'))])
+    assert response.status_code == 200, response.text
+    images = response.json()['images']
+    assert len(images) == 2 and images[0] == first and images[1]['id'] != second['id']
+    assert owner.get(first['url']).content == make_image()
+    assert owner.get(second['url']).status_code == 404
+    assert owner.get(images[1]['url']).content == make_image('JPEG')
+    assert len(list(app_module.UPLOAD_DIR.iterdir())) == len(original_files)
+
+
+def test_edit_does_not_remove_new_image_when_commit_outcome_is_uncertain(clients, monkeypatch):
+    from sqlalchemy.orm import Session
+
+    owner, _, suffix = clients
+    _register_edit_user(owner, 'author', suffix)
+    payload = {'title': 'Original', 'body': 'Text'}
+    post_id = owner.post('/api/posts', json=payload).json()['id']
+    revision = owner.get(f'/api/posts/{post_id}/edit').json()['revision']
+    real_commit = Session.commit
+
+    def commit_then_raise(session):
+        real_commit(session)
+        raise RuntimeError('connection lost after database committed')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Session, 'commit', commit_then_raise)
+        with pytest.raises(RuntimeError, match='connection lost'):
+            _edit_request(owner, post_id, revision, {**payload, 'title': 'Committed'},
+                          files=[('images', ('new.png', make_image(), 'image/png'))])
+    saved = owner.get(f'/api/posts/{post_id}').json()
+    assert saved['title'] == 'Committed'
+    assert len(saved['images']) == 1
+    assert owner.get(saved['images'][0]['url']).content == make_image()
+
+
+def test_edit_fails_closed_when_storage_is_nontransactional(clients, monkeypatch):
+    owner, other, suffix = clients
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', True)
+    _register_edit_user(owner, 'author', suffix)
+    payload = {'title': 'Original', 'body': 'Text', 'visibility': 'public'}
+    post_id = owner.post('/api/posts', json=payload).json()['id']
+    revision = owner.get(f'/api/posts/{post_id}/edit').json()['revision']
+    monkeypatch.setattr(app_module, 'privacy_storage_transactional', lambda db: False)
+    for proposed in ({**payload, 'title': 'Changed'},
+                     {**payload, 'title': 'Private', 'visibility': 'private'}):
+        response = _edit_request(owner, post_id, revision, proposed)
+        assert response.status_code == 503
+        assert response.json()['detail']['code'] == 'PRIVATE_STORAGE_UNAVAILABLE'
+        saved = owner.get(f'/api/posts/{post_id}/edit').json()
+        assert saved['revision'] == revision
+        assert saved['post']['title'] == 'Original' and saved['post']['visibility'] == 'public'
+        assert other.get(f'/api/posts/{post_id}').status_code == 200
+
+
+def test_opaque_post_links_are_stable_random_and_respect_visibility(clients, monkeypatch):
+    owner, visitor, suffix = clients
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', True)
+    assert owner.post('/api/auth/register', json={'email': f'owner@{suffix}.example', 'password': 'strong-password', 'display_name': 'Owner'}).status_code == 201
+    assert visitor.post('/api/auth/register', json={'email': f'visitor@{suffix}.example', 'password': 'strong-password', 'display_name': 'Visitor'}).status_code == 201
+    public = owner.post('/api/posts', json={'title': 'Public', 'body': 'public body'}).json()
+    private = owner.post('/api/posts', json={'title': 'Private', 'body': 'private body', 'visibility': 'private'}).json()
+    assert len(public['public_id']) == 32 and all(c in '0123456789abcdef' for c in public['public_id'])
+    assert len(private['public_id']) == 32 and private['public_id'] != public['public_id']
+    url = f"/api/public-posts/{public['public_id']}"
+    assert visitor.get(url).json()['id'] == public['id']
+    assert owner.get(f"/api/posts/{public['id']}").json()['public_id'] == public['public_id']
+    assert owner.get(f"/api/public-posts/{private['public_id']}").status_code == 200
+    assert visitor.get(f"/api/public-posts/{private['public_id']}").status_code == 404
+    assert visitor.get(f"/api/posts/{private['id']}").status_code == 404
+    with SessionLocal() as db:
+        admin = db.scalar(select(User).where(User.email == f'visitor@{suffix}.example'))
+        admin.is_admin = True
+        db.commit()
+    assert visitor.get(f"/api/public-posts/{private['public_id']}").status_code == 404
+    snapshot = owner.get(f"/api/posts/{public['id']}/edit").json()
+    edited = _edit_request(owner, public['id'], snapshot['revision'], {'title': 'Updated', 'body': 'updated body'})
+    assert edited.status_code == 200 and edited.json()['public_id'] == public['public_id']
+    assert visitor.get(url).json()['title'] == 'Updated'
+    assert visitor.get('/api/public-posts/' + 'f' * 32).status_code == 404
+    assert visitor.get('/api/public-posts/not-a-token').status_code == 404
+    with SessionLocal() as db:
+        record = db.get(Post, public['id'])
+        record.is_hidden = True
+        db.commit()
+    assert owner.get(url).status_code == 404
+    with SessionLocal() as db:
+        record = db.get(Post, public['id'])
+        record.is_hidden = False
+        db.commit()
+    assert owner.delete(f"/api/posts/{public['id']}").status_code == 204
+    assert visitor.get(url).status_code == 404
+
+
+def test_opaque_links_are_generated_for_multipart_posts(clients):
+    owner, _, suffix = clients
+    assert owner.post('/api/auth/register', json={'email': f'owner@{suffix}.example', 'password': 'strong-password', 'display_name': 'Owner'}).status_code == 201
+    result = owner.post('/api/posts/with-images', data={'post': json.dumps({'title': 'Book', 'body': 'Text'})},
+                        files={'images': ('book.png', make_image(), 'image/png')}, headers={'X-Requested-With': 'XMLHttpRequest'})
+    assert result.status_code == 201
+    post = result.json()
+    assert len(post['public_id']) == 32
+    assert owner.get(f"/api/public-posts/{post['public_id']}").json()['id'] == post['id']
+
+
+def test_legacy_database_without_public_id_table_never_generates_transient_links(clients, monkeypatch):
+    owner, _, suffix = clients
+    assert owner.post('/api/auth/register', json={'email': f'owner@{suffix}.example', 'password': 'strong-password', 'display_name': 'Owner'}).status_code == 201
+    monkeypatch.setattr(app_module, 'public_ids_table_available', lambda db: False)
+    post = owner.post('/api/posts', json={'title': 'Legacy', 'body': 'Text'}).json()
+    assert post['public_id'] is None
+    assert owner.get(f"/api/posts/{post['id']}").json()['public_id'] is None
+    assert owner.get('/api/public-posts/' + 'a' * 32).status_code == 404
+
+
+def test_backfill_is_additive_and_idempotent(tmp_path):
+    import subprocess
+    from sqlalchemy import create_engine, text
+    path = tmp_path / 'old-posts.db'
+    old = create_engine(f'sqlite:///{path}')
+    Base.metadata.create_all(old, tables=[User.__table__, Post.__table__])
+    with old.begin() as conn:
+        conn.execute(text("INSERT INTO users (id,email,display_name,password_hash) VALUES (1,'old@example.test','Old','stored')"))
+        conn.execute(text("INSERT INTO posts (id,user_id,title,body,kind,created_at) VALUES (1,1,'Title','Body','post','2026-01-01')"))
+    env = dict(os.environ, DATABASE_URL=f'sqlite:///{path}')
+    script = str(Path(__file__).resolve().parents[1] / 'backfill_post_public_ids.py')
+    subprocess.run([sys.executable, script], env=env, check=True, capture_output=True, text=True)
+    from sqlalchemy import inspect
+    assert not inspect(old).has_table('post_public_ids')
+    subprocess.run([sys.executable, script, '--apply'], env=env, check=True, capture_output=True, text=True)
+    with old.connect() as conn:
+        first = conn.execute(text('SELECT public_id FROM post_public_ids WHERE post_id = 1')).scalar_one()
+        assert len(first) == 32
+        assert conn.execute(text('SELECT title,body FROM posts WHERE id=1')).one() == ('Title', 'Body')
+    subprocess.run([sys.executable, script, '--apply'], env=env, check=True, capture_output=True, text=True)
+    with old.connect() as conn:
+        assert conn.execute(text('SELECT public_id FROM post_public_ids WHERE post_id = 1')).scalar_one() == first
+    old.dispose()
+
+
+def test_list_loads_public_ids_in_a_single_batch(clients):
+    from sqlalchemy import event
+    owner, _, suffix = clients
+    assert owner.post('/api/auth/register', json={'email': f'owner@{suffix}.example', 'password': 'strong-password', 'display_name': 'Owner'}).status_code == 201
+    for number in range(3):
+        assert owner.post('/api/posts', json={'title': f'Book {number}', 'body': 'Text'}).status_code == 201
+    queries = []
+    def count_public_id_query(conn, cursor, statement, params, context, executemany):
+        if statement.lower().lstrip().startswith('select') and 'post_public_ids' in statement.lower():
+            queries.append(statement)
+    event.listen(engine, 'before_cursor_execute', count_public_id_query)
+    try:
+        posts = owner.get('/api/me/posts').json()
+    finally:
+        event.remove(engine, 'before_cursor_execute', count_public_id_query)
+    assert len(posts) == 3 and all(post['public_id'] for post in posts)
+    assert len(queries) == 1

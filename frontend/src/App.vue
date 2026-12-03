@@ -1,6 +1,11 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import AdminPanel from './AdminPanel.vue'
+import PasswordInput from './PasswordInput.vue'
+import EditPost from './EditPost.vue'
+import PhotoGallery from './PhotoGallery.vue'
+import { postShareUrl, socialShareLinks } from './share.js'
+import { phoneLink, whatsappLink, telegramLink } from './contactLinks.js'
 
 const messages = {
   zh: {
@@ -24,6 +29,12 @@ const messages = {
     share:'Share', shareCopied:'Link copied. Share it with a friend.', shareManual:'Copy this link to share:', myPosts:'My posts', myPostsEmpty:'You haven’t posted anything yet. Share your first post.', myPostsLogin:'Log in to see your posts.', myPostsError:'Could not load your posts. Check your connection and try again.', createFirst:'Create a post', noPrice:'Price on request', errorAuth:'Your session has expired. Please log in again.', details:'View details', close:'Close', author:'Author', optional:'Optional',
   },
 }
+Object.assign(messages.zh, { editPost: '编辑帖子', editSave: '保存修改', editSaving: '正在保存…', editLoadError: '无法加载帖子，请重试。', editError: '保存失败，请检查输入或稍后重试。', editConflict: '帖子已在其他地方修改，请返回后重新打开编辑，避免覆盖新的内容。', editUnavailable: '编辑暂不可用，请稍后重试。', editPreview: '本机预览：当前可查看和调整编辑页面，服务器更新后才能保存。' })
+Object.assign(messages.en, { editPost: 'Edit post', editSave: 'Save changes', editSaving: 'Saving…', editLoadError: 'Could not load this post. Please try again.', editError: 'Could not save your changes. Check your input or try again.', editConflict: 'This post has changed elsewhere. Go back and reopen it to avoid overwriting newer changes.', editUnavailable: 'Editing is temporarily unavailable. Please try again later.', editPreview: 'Local preview: you can try the editor; saving will be available after the server is updated.' })
+Object.assign(messages.zh, { callPhone: '拨打电话', openWhatsApp: '打开 WhatsApp 聊天', openTelegram: '打开 Telegram 聊天', phoneLinkHint: '请复制号码后拨打。', whatsappLinkHint: '填写带国际区号的号码（如 +86）即可打开聊天。', telegramLinkHint: '请填写带国际区号的号码或 Telegram 用户名。' })
+Object.assign(messages.en, { callPhone: 'Call phone number', openWhatsApp: 'Open WhatsApp chat', openTelegram: 'Open Telegram chat', phoneLinkHint: 'Copy the number to call it.', whatsappLinkHint: 'Use a number with its international prefix (such as +44) to open a chat.', telegramLinkHint: 'Use a number with its international prefix or a Telegram username.' })
+messages.zh.photoNavigation = '选择图片'
+messages.en.photoNavigation = 'Choose photo'
 messages.zh.editorTitlePlaceholder = '添加标题'
 messages.zh.editorBodyPlaceholder = '添加正文'
 messages.en.editorTitlePlaceholder = 'Add a title'
@@ -48,16 +59,46 @@ messages.zh.priceHelp = '价格为必填项，请输入非负金额，最多两�
 messages.en.priceHelp = 'Price is required. Enter a non-negative amount with up to two decimal places.'
 messages.zh.privateContactHelp = '此内容仅你自己可见，联系方式也不会向其他用户展示。'
 messages.en.privateContactHelp = 'Only you can see this post and its contact details.'
-messages.zh.privateProductHelp = '仅自己可见的商品不会出现在公开商品栏目。'
-messages.en.privateProductHelp = 'Private products do not appear in the public Products section.'
+messages.zh.privateProductHelp = '这个商品帖子仅你自己可见。'
+messages.en.privateProductHelp = 'Only you can see this product post.'
+messages.zh.productHint = '发布后，帖子会显示商品价格。'
+messages.en.productHint = 'The price will appear on your post.'
+Object.assign(messages.zh, { shareTo: '分享到', copyLink: '复制链接', linkCopied: '链接已复制', shareSystem: '系统分享', shareWechatCopied: '链接已复制，请打开微信粘贴分享。', shareInstagramCopied: '链接已复制，请在 Instagram 支持链接的位置粘贴。', shareSelectCopy: '复制下面的链接分享：', shareWechatManual: '请复制下面的链接，打开微信粘贴分享：', shareInstagramManual: '请复制下面的链接，在 Instagram 支持链接的位置粘贴：', wechat: '微信' })
+Object.assign(messages.en, { shareTo: 'Share to', copyLink: 'Copy link', linkCopied: 'Link copied', shareSystem: 'System share', shareWechatCopied: 'Link copied. Open WeChat to paste and share it.', shareInstagramCopied: 'Link copied. Paste it where Instagram supports links.', shareSelectCopy: 'Copy this link to share:', shareWechatManual: 'Copy this link, then paste it in WeChat:', shareInstagramManual: 'Copy this link, then paste it where Instagram supports links:', wechat: 'WeChat' })
+messages.zh.shareLinkUnavailable = '新版分享链接暂不可用，待系统升级后可使用。'
+messages.en.shareLinkUnavailable = 'The new sharing link will be available after the system is updated.'
+messages.zh.postActions = '帖子操作'
+messages.en.postActions = 'Post options'
 messages.zh.sheetDone = '完成'
 messages.en.sheetDone = 'Done'
-messages.zh.products = '商品'
-messages.zh.feedFilters = '内容分类'
-messages.zh.emptyProducts = '暂时没有商品，来发布第一件吧。'
-messages.en.products = 'Products'
-messages.en.feedFilters = 'Post categories'
-messages.en.emptyProducts = 'No products yet. Be the first to list one.'
+messages.zh.searchPosts = '搜索帖子'
+messages.zh.searchAction = '搜索'
+messages.zh.searchPlaceholder = '搜索帖子、商品或关键词'
+messages.zh.clearSearch = '清空搜索'
+messages.zh.searchEmpty = '没有找到相关内容，换个关键词试试。'
+messages.zh.searchPrompt = '输入关键词，搜索帖子和商品。'
+messages.zh.searchError = '搜索失败，请重试。'
+messages.en.searchPosts = 'Search posts'
+messages.en.searchAction = 'Search'
+messages.en.searchPlaceholder = 'Search posts, products or keywords'
+messages.en.clearSearch = 'Clear search'
+messages.en.searchEmpty = 'No results found. Try a different keyword.'
+messages.en.searchPrompt = 'Enter a keyword to search posts and products.'
+messages.en.searchError = 'Search failed. Please try again.'
+messages.zh.showPassword = '显示'
+messages.zh.hidePassword = '隐藏'
+messages.en.showPassword = 'Show'
+messages.en.hidePassword = 'Hide'
+messages.zh.loadMore = '加载更多'
+messages.en.loadMore = 'Load more'
+messages.zh.loadingMore = '正在加载…'
+messages.en.loadingMore = 'Loading…'
+messages.zh.loadMoreError = '加载更多失败，请重试。'
+messages.en.loadMoreError = 'Could not load more posts. Please try again.'
+messages.zh.feedChanged = '列表已更新，请刷新后继续浏览。'
+messages.en.feedChanged = 'The feed has changed. Refresh it to continue.'
+messages.zh.refreshFeed = '刷新列表'
+messages.en.refreshFeed = 'Refresh feed'
 let initialLanguage = 'zh'
 try { initialLanguage = localStorage.getItem('benote-language') || 'zh' } catch { /* storage can be disabled */ }
 const language = ref(['zh', 'en'].includes(initialLanguage) ? initialLanguage : 'zh')
@@ -76,17 +117,33 @@ const initialAction = actionParams.has('verify_email') ? 'verify' : actionParams
 // Keep mail tokens out of the visible URL, browser history and share links.
 if (initialAction) { initialUrl.hash = ''; history.replaceState(history.state, '', initialUrl.pathname + initialUrl.search) }
 const initialPostId = initialUrl.searchParams.get('post')
-const deepLinkId = /^\d+$/.test(initialPostId || '') ? initialPostId : null
+const deepLinkId = /^(?:\d{1,20}|[a-f0-9]{32})$/.test(initialPostId || '') ? initialPostId : null
+const initialPublicPostId = /^[a-f0-9]{32}$/.test(deepLinkId || '') ? deepLinkId : null
+const initialLegacyPostId = !initialPublicPostId && /^\d{1,20}$/.test(deepLinkId || '') ? deepLinkId : null
+// Remove legacy numeric URLs immediately; restore a canonical public link after loading.
+if (initialLegacyPostId) { initialUrl.searchParams.delete('post'); history.replaceState(history.state, '', initialUrl.pathname + initialUrl.search + initialUrl.hash) }
 const view = ref(initialAction ? 'auth' : deepLinkId ? 'detail' : import.meta.env.DEV && initialUrl.hash === '#preview-create' ? 'create' : 'home'), selected = ref(null), posts = ref([])
 const detailState = ref('loading'), shareMessage = ref(''), shareLink = ref('')
 let detailRequest = 0
 let navigationDepth = 0
 const user = ref(null), authReady = ref(false), busy = ref(false), feedState = ref('loading'), notice = ref('')
-const feedKind = ref('all')
+const searchQuery = ref(''), searchTerm = ref(''), searchResults = ref([]), searchState = ref('idle')
+const searchMoreAvailable = ref(false), searchMoreState = ref('idle')
+let searchRequest = 0
+function resetSearchResults() {
+  ++searchRequest
+  searchTerm.value = ''; searchResults.value = []; searchState.value = 'idle'
+  searchMoreAvailable.value = false; searchMoreState.value = 'idle'
+}
+function clearSearch() { searchQuery.value = ''; resetSearchResults(); document.getElementById('home-search')?.focus() }
+watch(searchQuery, value => { if (value.trim() !== searchTerm.value) resetSearchResults() })
+watch(() => user.value?.id, resetSearchResults)
 let feedRequest = 0
+const morePostsAvailable = ref(false), morePostsState = ref('idle')
 const myPosts = ref([]), myPostsState = ref('loading')
 let myPostsRequest = 0
 const authMode = ref(initialAction || 'login'), returnView = ref('me'), email = ref(''), password = ref(''), passwordConfirm = ref(''), displayName = ref('')
+const authFormVersion = ref(0)
 const actionToken = ref(initialVerifyToken || initialResetToken || '')
 if (initialAction && !actionToken.value) notice.value = 'invalidToken'
 const title = ref(''), body = ref(''), photos = ref([])
@@ -98,9 +155,11 @@ watch([phone, whatsapp, telegram, includeContacts], ([phoneValue, whatsappValue,
 watch([price, isProduct], ([value, enabled]) => {
   if (['priceRequired', 'invalidPrice'].includes(notice.value) && (!enabled || value.trim())) notice.value = ''
 }, { flush: 'sync' })
-const visibility = ref('public'), privatePostsAvailable = ref(false)
+const visibility = ref('public'), privatePostsAvailable = ref(false), postEditAvailable = ref(false)
 const sheetKind = ref(null), editorSheet = ref(null), sheetCloseButton = ref(null)
 let sheetTrigger = null, savedSheetOverflow = null
+const postActionsSheet = ref(null), postActionsItem = ref(null), postShareNotice = ref(''), postShareManual = ref('')
+let postActionsTrigger = null, postActionsOverflow = null
 const comments = ref([]), commentsState = ref('loading'), commentBody = ref(''), reportReason = ref(''), showReport = ref(false), actionBusy = ref(false), languageBusy = ref(false)
 let commentRequest = 0
 const base = import.meta.env.BASE_URL
@@ -155,24 +214,147 @@ watch([view, user], ([destination, account]) => {
   if (sheetKind.value && (destination !== 'create' || !account)) closeEditorSheet()
 })
 
+async function openPostActions(item, event) {
+  if (postActionsItem.value || actionBusy.value) return
+  postActionsItem.value = item
+  postShareNotice.value = ''; postShareManual.value = ''
+  postActionsTrigger = event.currentTarget
+  postActionsOverflow = { html: document.documentElement.style.overflow, body: document.body.style.overflow }
+  document.documentElement.style.overflow = document.body.style.overflow = 'hidden'
+  await nextTick()
+  if (!postActionsSheet.value || view.value !== 'me' || !user.value) { finishPostActions(); return }
+  postActionsSheet.value.showModal()
+}
+function finishPostActions() {
+  if (postActionsOverflow) {
+    document.documentElement.style.overflow = postActionsOverflow.html
+    document.body.style.overflow = postActionsOverflow.body
+    postActionsOverflow = null
+  }
+  postActionsItem.value = null
+  postShareNotice.value = ''; postShareManual.value = ''
+  if (postActionsTrigger?.isConnected && view.value === 'me' && user.value) postActionsTrigger.focus({ preventScroll: true })
+  postActionsTrigger = null
+}
+function closePostActions() {
+  if (postActionsSheet.value?.open) postActionsSheet.value.close()
+  else finishPostActions()
+}
+function cleanShareUrl(post) {
+  return postShareUrl(post.public_id, base, import.meta.env.VITE_PUBLIC_SHARE_BASE, location.origin)
+}
+const postSocialLinks = computed(() => {
+  const post = postActionsItem.value
+  if (!post || post.is_hidden || post.visibility !== 'public' || !/^[a-f0-9]{32}$/.test(post.public_id || '')) return null
+  return socialShareLinks(cleanShareUrl(post), post.title)
+})
+async function copyPostLink(kind = '') {
+  const post = postActionsItem.value
+  if (!post || post.is_hidden || post.visibility !== 'public' || !/^[a-f0-9]{32}$/.test(post.public_id || '')) return
+  const url = cleanShareUrl(post)
+  postShareNotice.value = ''; postShareManual.value = ''
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
+    await navigator.clipboard.writeText(url)
+    postShareNotice.value = kind === 'wechat' ? 'shareWechatCopied' : kind === 'instagram' ? 'shareInstagramCopied' : 'linkCopied'
+  } catch {
+    postShareNotice.value = kind === 'wechat' ? 'shareWechatManual' : kind === 'instagram' ? 'shareInstagramManual' : 'shareSelectCopy'
+    postShareManual.value = url
+    await nextTick()
+    document.getElementById('post-actions-share-url')?.focus()
+    document.getElementById('post-actions-share-url')?.select()
+  }
+}
+async function shareViaSystem(kind) {
+  const post = postActionsItem.value
+  if (!post || post.is_hidden || post.visibility !== 'public' || !/^[a-f0-9]{32}$/.test(post.public_id || '')) return
+  postShareNotice.value = ''; postShareManual.value = ''
+  if (navigator.share) {
+    try { await navigator.share({ title: post.title, url: cleanShareUrl(post) }); return }
+    catch (error) { if (error.name === 'AbortError') return }
+  }
+  await copyPostLink(kind)
+}
+function postActionsBackdrop(event) {
+  if (event.target !== postActionsSheet.value) return
+  const bounds = postActionsSheet.value.getBoundingClientRect()
+  if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closePostActions()
+}
+function selectPostAction(action) {
+  const item = postActionsItem.value
+  if (!item) return
+  closePostActions()
+  if (action === 'edit' && !item.is_hidden) editPost(item)
+  else if (action === 'delete') deletePost(item)
+}
+watch([view, user], ([destination, account]) => {
+  if (postActionsItem.value && (destination !== 'me' || !account)) closePostActions()
+})
+
 async function api(path, options = {}) {
   const response = await fetch(`${base}api${path}`, { credentials: 'same-origin', ...options, headers: { ...(options.body && !(options.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}), ...options.headers } })
   if (!response.ok) { const error = new Error('Request failed'); error.status = response.status; try { error.code = (await response.json()).detail?.code } catch { /* response may not be JSON */ } throw error }
   return response.status === 204 ? null : response.json()
 }
+function searchPath(term, beforeId) {
+  const params = new URLSearchParams({ q: term })
+  if (beforeId != null) params.set('before_id', String(beforeId))
+  return `/posts?${params}`
+}
+async function submitSearch() {
+  const term = searchQuery.value.trim()
+  if (!term) { resetSearchResults(); return }
+  const request = ++searchRequest
+  searchTerm.value = term; searchResults.value = []; searchState.value = 'loading'
+  searchMoreAvailable.value = false; searchMoreState.value = 'idle'
+  try {
+    const result = await api(searchPath(term))
+    if (request === searchRequest) { searchResults.value = result; searchMoreAvailable.value = result.length === 100; searchState.value = 'ready' }
+  } catch { if (request === searchRequest) searchState.value = 'error' }
+}
+async function loadMoreSearch() {
+  if (searchMoreState.value === 'loading' || !searchResults.value.length) return
+  const request = searchRequest, term = searchTerm.value
+  const lastId = searchResults.value[searchResults.value.length - 1].id
+  searchMoreState.value = 'loading'
+  try {
+    const result = await api(searchPath(term, lastId))
+    if (request !== searchRequest) return
+    const existing = new Set(searchResults.value.map(post => post.id))
+    const fresh = result.filter(post => !existing.has(post.id))
+    searchResults.value.push(...fresh)
+    searchMoreAvailable.value = result.length === 100 && fresh.length > 0
+    searchMoreState.value = 'idle'
+  } catch (error) { if (request === searchRequest) searchMoreState.value = error.status === 404 ? 'stale' : 'error' }
+}
 async function loadCapabilities() {
-  try { const capabilities = await api('/capabilities'); privatePostsAvailable.value = capabilities.private_posts === true }
-  catch { privatePostsAvailable.value = false }
+  try { const capabilities = await api('/capabilities'); privatePostsAvailable.value = capabilities.private_posts === true; postEditAvailable.value = capabilities.post_edit === true }
+  catch { privatePostsAvailable.value = false; postEditAvailable.value = false }
 }
 async function loadPosts() {
   const request = ++feedRequest
   feedState.value = 'loading'
+  morePostsState.value = 'idle'; morePostsAvailable.value = false
   try {
-    const result = await api(feedKind.value === 'secondhand' ? '/posts?kind=secondhand' : '/posts')
-    if (request === feedRequest) { posts.value = result; feedState.value = 'ready' }
+    const result = await api('/posts')
+    if (request === feedRequest) { posts.value = result; morePostsAvailable.value = result.length === 100; feedState.value = 'ready' }
   } catch { if (request === feedRequest) feedState.value = 'error' }
 }
-watch(feedKind, loadPosts)
+async function loadMorePosts() {
+  if (morePostsState.value === 'loading' || !posts.value.length) return
+  const request = feedRequest
+  const lastId = posts.value[posts.value.length - 1].id
+  morePostsState.value = 'loading'
+  try {
+    const result = await api(`/posts?before_id=${encodeURIComponent(lastId)}`)
+    if (request !== feedRequest) return
+    const existing = new Set(posts.value.map(post => post.id))
+    const fresh = result.filter(post => !existing.has(post.id))
+    posts.value.push(...fresh)
+    morePostsAvailable.value = result.length === 100 && fresh.length > 0
+    morePostsState.value = 'idle'
+  } catch (error) { if (request === feedRequest) morePostsState.value = error.status === 404 ? 'stale' : 'error' }
+}
 async function loadMyPosts() {
   if (!user.value || view.value !== 'me') return
   const request = ++myPostsRequest
@@ -214,9 +396,9 @@ async function refreshUser() {
     else { try { user.value = await api('/auth/me', {method:'PATCH',body:JSON.stringify({language:language.value})}) } catch { notice.value = 'languageError' } }
   } catch { user.value = null } finally { authReady.value = true }
 }
-function urlFor(destination, postId) {
+function urlFor(destination, publicId) {
   const url = new URL(location.href)
-  if (destination === 'detail' && postId) url.searchParams.set('post', postId)
+  if (destination === 'detail' && /^[a-f0-9]{32}$/.test(publicId || '')) url.searchParams.set('post', publicId)
   else url.searchParams.delete('post')
   return url.pathname + url.search + url.hash
 }
@@ -227,16 +409,23 @@ async function openPost(post, push = true) {
   shareMessage.value = ''; shareLink.value = ''; comments.value = []; commentsState.value = 'loading'; commentBody.value = ''; reportReason.value = ''; showReport.value = false
   if (push) navigate('detail')
   try {
-    const result = await api(`/posts/${post.id}`)
-    if (request === detailRequest && view.value === 'detail') { selected.value = result; detailState.value = 'ready'; loadComments(result.id) }
+    const path = post.id ? `/posts/${post.id}` : `/public-posts/${post.public_id}`
+    const result = await api(path)
+    if (request === detailRequest && view.value === 'detail') {
+      selected.value = result; detailState.value = 'ready'
+      history.replaceState({ ...history.state, view: 'detail', postId: result.id, postPublicId: result.public_id, depth: navigationDepth }, '', urlFor('detail', result.public_id))
+      loadComments(result.id)
+    }
   } catch {
     if (request === detailRequest && view.value === 'detail') detailState.value = 'error'
   }
 }
+function editPost(post) { selected.value = post; navigate('edit') }
+async function editSaved(post) { await loadPosts(); await openPost(post) }
 function navigate(destination) {
   if (destination !== view.value) {
     navigationDepth += 1
-    history.pushState({ view: destination, postId: selected.value?.id, depth: navigationDepth }, '', urlFor(destination, selected.value?.id))
+    history.pushState({ view: destination, postId: selected.value?.id, postPublicId: selected.value?.public_id, depth: navigationDepth }, '', urlFor(destination, selected.value?.public_id))
   }
   view.value = destination; notice.value = ''; shareMessage.value = ''; shareLink.value = ''; window.scrollTo({ top: 0 })
 }
@@ -244,7 +433,7 @@ function handleBack(event) {
   const state = event.state || { view: 'home', depth: 0 }
   navigationDepth = state.depth || 0
   view.value = state.view || 'home'; notice.value = ''; shareMessage.value = ''; shareLink.value = ''
-  if (view.value === 'detail' && state.postId) openPost({ id: state.postId }, false)
+  if (view.value === 'detail' && (state.postId || state.postPublicId)) openPost({ id: state.postId, public_id: state.postPublicId }, false)
   else ++detailRequest
   window.scrollTo({ top: 0 })
 }
@@ -261,8 +450,8 @@ function handleAuthFragment() {
   window.scrollTo({top:0})
 }
 async function sharePost() {
-  if (!selected.value?.id) return
-  const url = new URL(urlFor('detail', selected.value.id), location.origin).href
+  if (!selected.value?.id || !/^[a-f0-9]{32}$/.test(selected.value.public_id || '')) return
+  const url = cleanShareUrl(selected.value)
   shareMessage.value = ''; shareLink.value = ''
   if (navigator.share) {
     try { await navigator.share({ title: selected.value.title, url }); return }
@@ -276,7 +465,7 @@ async function sharePost() {
     shareLink.value = url
   }
 }
-function setAuthMode(mode) { authMode.value = mode; notice.value = ''; password.value = ''; passwordConfirm.value = '' }
+function setAuthMode(mode) { authMode.value = mode; notice.value = ''; password.value = ''; passwordConfirm.value = ''; authFormVersion.value++ }
 function goAuth(from) { returnView.value = from; setAuthMode('login'); navigate('auth') }
 function authFailure(error) {
   return ({ INVALID_CREDENTIALS:'invalidCredentials', EMAIL_TAKEN:'emailTaken', EMAIL_NOT_VERIFIED:'emailNotVerified', INVALID_TOKEN:'invalidToken', PASSWORD_MISMATCH:'passwordMismatch', VALIDATION_ERROR:'validationError', MAIL_UNAVAILABLE:'mailUnavailable', RATE_LIMITED:'rateLimited' })[error.code] || (error.status === 429 ? 'rateLimited' : 'authError')
@@ -444,24 +633,46 @@ function historyBack() {
   if (navigationDepth > 0) history.back()
   else navigate('home')
 }
-history.replaceState({ view: view.value, postId: deepLinkId, depth: 0 }, '')
+history.replaceState({ view: view.value, postId: initialLegacyPostId, postPublicId: initialPublicPostId, depth: 0 }, '')
 window.addEventListener('popstate', handleBack)
 window.addEventListener('hashchange', handleAuthFragment)
-onMounted(async () => { loadCapabilities(); await refreshUser(); if (deepLinkId && view.value === 'detail') openPost({ id: deepLinkId }, false); await loadPosts() })
-onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.removeEventListener('hashchange', handleAuthFragment); if (editorSheet.value?.open) editorSheet.value.close(); restoreSheetScroll(); clearPhotos() })
+onMounted(async () => { loadCapabilities(); await refreshUser(); if (deepLinkId && view.value === 'detail') openPost({ id: initialLegacyPostId, public_id: initialPublicPostId }, false); await loadPosts() })
+onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.removeEventListener('hashchange', handleAuthFragment); if (editorSheet.value?.open) editorSheet.value.close(); if (postActionsSheet.value?.open) postActionsSheet.value.close(); finishPostActions(); restoreSheetScroll(); clearPhotos() })
 </script>
 
 <template>
-  <svg class="icon-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-5v-7h-4v7H5a2 2 0 0 1-2-2z"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></symbol><symbol id="i-arrow" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol><symbol id="i-share" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/></symbol></svg>
-  <div class="app-shell">
+  <svg class="icon-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-5v-7h-4v7H5a2 2 0 0 1-2-2z"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></symbol><symbol id="i-arrow" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol><symbol id="i-share" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m16.2 16.2 4.1 4.1"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/></symbol></svg>
+  <div class="app-shell" :class="{ 'app-shell-search': view === 'search' }">
     <div v-if="view === 'home'" class="page home-page">
-      <header class="main-header"><button class="brand" @click="navigate('home')" :aria-label="`BeNote · ${t.home}`"><span class="brand-mark">b<span>.</span></span><strong>BeNote</strong></button><span class="header-title">{{ t.discover }}</span><button class="language-pill" @click="setLanguage(language === 'zh' ? 'en' : 'zh')" :disabled="languageBusy" :aria-label="t.language"><svg><use href="#i-globe"/></svg>{{ language === 'zh' ? 'EN' : '中' }}</button></header>
-      <main><p v-if="notice === 'languageError' || notice === 'errorAuth'" class="form-result" role="alert">{{ t[notice] }}</p><section id="feed" class="feed"><div class="feed-heading"><div><p class="feed-eyebrow">{{ t.feedEyebrow }}</p><h2 class="feed-title">{{ t.moments }}</h2><p class="feed-subtitle">{{ t.introText }}</p></div></div>
-          <div class="feed-categories" role="group" :aria-label="t.feedFilters"><button type="button" :class="{ active: feedKind === 'all' }" :aria-pressed="feedKind === 'all'" @click="feedKind = 'all'">{{ t.all }}</button><button type="button" :class="{ active: feedKind === 'secondhand' }" :aria-pressed="feedKind === 'secondhand'" @click="feedKind = 'secondhand'">{{ t.products }}</button></div>
-          <p v-if="feedState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="feedState === 'error'" class="status-text" role="alert">{{ t.loadError }} <button class="text-button" @click="loadPosts">{{ t.retry }}</button></div><div v-else-if="!posts.length" class="feed-empty"><p>{{ feedKind === 'secondhand' ? t.emptyProducts : t.empty }}</p><button type="button" @click="navigate('create')">{{ t.createFirst }}</button></div>
-          <div v-else class="post-grid"><article v-for="item in posts" :key="item.id" class="post-card"><button class="card-open" @click="openPost(item)"><div v-if="item.images?.length" class="card-image"><img :src="imageUrl(item.images[0].url)" :alt="`${item.title} · ${t.photoAlt}`" loading="lazy"></div><div v-else class="card-placeholder"><p class="card-preview">{{ item.body }}</p></div><div class="card-info"><h3>{{ item.title }}</h3><strong v-if="item.price != null" class="card-price">{{ formatPrice(item) }}</strong><div class="card-meta"><span class="avatar sage">{{ (item.author_name || '?').slice(0, 1) }}</span><span class="author-name">{{ item.author_name }}</span></div></div></button></article></div></section></main>
+      <header class="main-header"><button class="brand" @click="navigate('home')" :aria-label="`BeNote · ${t.home}`"><span class="brand-mark">b<span>.</span></span><strong>BeNote</strong></button><span class="header-title">{{ t.discover }}</span><button type="button" class="header-search icon-button" @click="navigate('search')" :aria-label="t.searchPosts"><svg aria-hidden="true"><use href="#i-search"/></svg></button></header>
+      <main><p v-if="notice === 'languageError' || notice === 'errorAuth'" class="form-result" role="alert">{{ t[notice] }}</p><section id="feed" class="feed">
+          <p v-if="feedState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="feedState === 'error'" class="status-text" role="alert">{{ t.loadError }} <button class="text-button" @click="loadPosts">{{ t.retry }}</button></div><div v-else-if="!posts.length" class="feed-empty"><p>{{ t.empty }}</p><button type="button" @click="navigate('create')">{{ t.createFirst }}</button></div>
+          <div v-else class="post-grid"><article v-for="item in posts" :key="item.id" class="post-card"><button class="card-open" @click="openPost(item)"><div v-if="item.images?.length" class="card-image"><img :src="imageUrl(item.images[0].url)" :alt="`${item.title} · ${t.photoAlt}`" loading="lazy"></div><div v-else class="card-placeholder"><p class="card-preview">{{ item.body }}</p></div><div class="card-info"><h3>{{ item.title }}</h3><strong v-if="item.price != null" class="card-price">{{ formatPrice(item) }}</strong><div class="card-meta"><span class="avatar sage">{{ (item.author_name || '?').slice(0, 1) }}</span><span class="author-name">{{ item.author_name }}</span></div></div></button></article></div><div v-if="feedState === 'ready' && morePostsAvailable" class="feed-more"><button type="button" class="feed-more-button" :disabled="morePostsState === 'loading'" @click="morePostsState === 'stale' ? loadPosts() : loadMorePosts()">{{ morePostsState === 'loading' ? t.loadingMore : morePostsState === 'stale' ? t.refreshFeed : t.loadMore }}</button><p v-if="morePostsState === 'error' || morePostsState === 'stale'" role="alert">{{ morePostsState === 'stale' ? t.feedChanged : t.loadMoreError }}</p></div></section></main>
     </div>
-    <div v-else-if="view === 'detail'" class="page detail-page"><header class="sub-header"><button class="icon-button" @click="historyBack" :aria-label="t.back"><svg><use href="#i-arrow"/></svg></button><div v-if="detailState === 'ready'" class="detail-author"><span class="avatar sage">{{ (selected.author_name || '?').slice(0, 1) }}</span><span><strong>{{ selected.author_name }}</strong><small>{{ formatDate(selected.created_at) }}</small></span></div><button v-if="detailState === 'ready' && selected.visibility !== 'private'" class="icon-button share-button" @click="sharePost" :aria-label="t.share"><svg><use href="#i-share"/></svg><span>{{ t.share }}</span></button></header><main><p v-if="detailState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="detailState === 'error'" class="status-text" role="alert">{{ t.loadError }} <button class="text-button" @click="openPost(selected, false)">{{ t.retry }}</button></div><template v-else><div v-if="selected.images?.length" class="gallery-wrap"><div class="detail-gallery" tabindex="0" :aria-label="t.swipePhotos"><img v-for="image in selected.images" :key="image.id" :src="imageUrl(image.url)" :alt="`${selected.title} · ${t.photoAlt}`"></div><span v-if="selected.images.length > 1" class="gallery-hint">{{ t.swipePhotos }} · {{ selected.images.length }}</span></div><article class="detail-copy"><p v-if="shareMessage" class="form-result" role="status">{{ t[shareMessage] }}</p><div v-if="shareLink" class="share-manual"><label for="share-url">{{ t.shareManual }}</label><input id="share-url" :value="shareLink" readonly @focus="$event.target.select()" @click="$event.target.select()"></div><h1>{{ selected.title }}</h1><span v-if="selected.visibility === 'private'" class="private-indicator">{{ t.privateVisibility }}</span><p class="post-body">{{ selected.body }}</p><p v-if="selected.price != null" class="detail-price">{{ formatPrice(selected) }}</p><span class="post-date">{{ formatDate(selected.created_at) }}</span><section v-if="selected.has_contacts" class="contact-card"><h2>{{ t.contact }}</h2><template v-if="!authReady"><p>{{ t.loading }}</p></template><template v-else-if="!user"><p>{{ t.contactHint }}</p><button class="contact-login" @click="goAuth('detail')">{{ t.loginToSee }} ↗</button></template><template v-else><dl><template v-if="selected.phone"><dt>{{ t.phone }}</dt><dd>{{ selected.phone }}</dd></template><template v-if="selected.whatsapp"><dt>{{ t.whatsapp }}</dt><dd>{{ selected.whatsapp }}</dd></template><template v-if="selected.telegram"><dt>{{ t.telegram }}</dt><dd>{{ selected.telegram }}</dd></template></dl></template></section><div class="detail-actions"><button :class="{'is-liked': selected.liked}" :disabled="actionBusy" @click="toggleLike" :aria-label="selected.liked ? t.unlike : t.like">{{ selected.liked ? '♥' : '♡' }} {{ selected.like_count || 0 }} · {{ selected.liked ? t.unlike : t.like }}</button><button v-if="user?.id === selected.author_id" :disabled="actionBusy" @click="deletePost(selected)">{{ t.deletePost }}</button><button v-else @click="user ? showReport = !showReport : goAuth('detail')">{{ t.report }}</button></div><form v-if="showReport" class="community-form" @submit.prevent="submitReport"><label for="report-reason">{{ t.reportReason }}</label><textarea id="report-reason" v-model="reportReason" required maxlength="1000" rows="3"></textarea><button class="community-submit" :disabled="actionBusy">{{ t.reportSubmit }}</button></form><p v-if="notice" class="form-result" role="status">{{ t[notice] }}</p><section class="comment-area"><h2>{{ t.comments }} <span v-if="commentsState === 'ready'">{{ comments.length }}</span></h2><p v-if="commentsState === 'loading'">{{ t.loading }}</p><p v-else-if="commentsState === 'error'" role="alert">{{ t.loadError }} <button class="text-button" @click="loadComments()">{{ t.retry }}</button></p><p v-else-if="!comments.length">{{ t.noComments }}</p><div v-else class="comment-list"><article v-for="comment in comments" :key="comment.id" class="comment"><strong>{{ comment.author_name }}</strong><small>{{ formatDate(comment.created_at) }}</small><p>{{ comment.body }}</p></article></div><form v-if="user" class="community-form" @submit.prevent="addComment"><label for="comment-body">{{ t.commentPlaceholder }}</label><textarea id="comment-body" v-model="commentBody" required maxlength="2000" rows="3" :placeholder="t.commentPlaceholder"></textarea><button class="community-submit" :disabled="actionBusy">{{ t.commentSubmit }}</button></form><button v-else class="text-button" @click="goAuth('detail')">{{ t.login }} · {{ t.commentPlaceholder }}</button></section></article></template></main></div>
+    <div v-else-if="view === 'search'" class="page search-page">
+      <header class="search-header">
+        <button type="button" class="icon-button search-back" @click="historyBack" :aria-label="t.back"><svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
+        <form class="home-search" role="search" @submit.prevent="submitSearch">
+          <label class="visually-hidden" for="home-search">{{ t.searchPosts }}</label>
+          <svg class="home-search-icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="home-search" v-model="searchQuery" type="search" :placeholder="t.searchPlaceholder" maxlength="100" autocomplete="off" @keydown.esc="clearSearch">
+          <button v-if="searchQuery" class="home-search-clear" type="button" :aria-label="t.clearSearch" @click="clearSearch">×</button>
+          <button class="home-search-submit" type="submit">{{ t.searchAction }}</button>
+        </form>
+      </header>
+      <main class="search-main">
+        <p v-if="searchState === 'idle'" class="search-message">{{ t.searchPrompt }}</p>
+        <p v-else-if="searchState === 'loading'" class="status-text" role="status">{{ t.loading }}</p>
+        <div v-else-if="searchState === 'error'" class="search-message" role="alert">{{ t.searchError }} <button type="button" class="text-button" @click="submitSearch">{{ t.retry }}</button></div>
+        <p v-else-if="!searchResults.length" class="search-message" role="status">{{ t.searchEmpty }}</p>
+        <template v-else>
+          <div class="post-grid"><article v-for="item in searchResults" :key="item.id" class="post-card"><button class="card-open" @click="openPost(item)"><div v-if="item.images?.length" class="card-image"><img :src="imageUrl(item.images[0].url)" :alt="`${item.title} · ${t.photoAlt}`" loading="lazy"></div><div v-else class="card-placeholder"><p class="card-preview">{{ item.body }}</p></div><div class="card-info"><h3>{{ item.title }}</h3><strong v-if="item.price != null" class="card-price">{{ formatPrice(item) }}</strong><div class="card-meta"><span class="avatar sage">{{ (item.author_name || '?').slice(0, 1) }}</span><span class="author-name">{{ item.author_name }}</span></div></div></button></article></div>
+          <div v-if="searchMoreAvailable" class="feed-more"><button type="button" class="feed-more-button" :disabled="searchMoreState === 'loading'" @click="searchMoreState === 'stale' ? submitSearch() : loadMoreSearch()">{{ searchMoreState === 'loading' ? t.loadingMore : searchMoreState === 'stale' ? t.refreshFeed : t.loadMore }}</button><p v-if="searchMoreState === 'error' || searchMoreState === 'stale'" role="alert">{{ searchMoreState === 'stale' ? t.feedChanged : t.loadMoreError }}</p></div>
+        </template>
+      </main>
+    </div>
+    <EditPost v-else-if="view === 'edit' && selected?.id" :post-id="selected.id" :api="api" :image-url="imageUrl" :t="t" :can-save="postEditAvailable" :private-posts-available="privatePostsAvailable" @cancel="historyBack" @saved="editSaved" @auth-error="user = null"/>
+    <div v-else-if="view === 'detail'" class="page detail-page"><header class="sub-header"><button class="icon-button" @click="historyBack" :aria-label="t.back"><svg><use href="#i-arrow"/></svg></button><div v-if="detailState === 'ready'" class="detail-author"><span class="avatar sage">{{ (selected.author_name || '?').slice(0, 1) }}</span><span><strong>{{ selected.author_name }}</strong><small>{{ formatDate(selected.created_at) }}</small></span></div><button v-if="detailState === 'ready' && selected.visibility !== 'private' && selected.public_id" class="icon-button share-button" @click="sharePost" :aria-label="t.share"><svg><use href="#i-share"/></svg><span>{{ t.share }}</span></button></header><main><p v-if="detailState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="detailState === 'error'" class="status-text" role="alert">{{ t.loadError }} <button class="text-button" @click="openPost(selected, false)">{{ t.retry }}</button></div><template v-else><PhotoGallery v-if="selected.images?.length" :key="selected.id" :images="selected.images" :title="selected.title" :image-url="imageUrl" :t="t"/><article class="detail-copy"><p v-if="shareMessage" class="form-result" role="status">{{ t[shareMessage] }}</p><div v-if="shareLink" class="share-manual"><label for="share-url">{{ t.shareManual }}</label><input id="share-url" :value="shareLink" readonly @focus="$event.target.select()" @click="$event.target.select()"></div><h1>{{ selected.title }}</h1><span v-if="selected.visibility === 'private'" class="private-indicator">{{ t.privateVisibility }}</span><p class="post-body">{{ selected.body }}</p><p v-if="selected.price != null" class="detail-price">{{ formatPrice(selected) }}</p><span class="post-date">{{ formatDate(selected.created_at) }}</span><section v-if="selected.has_contacts" class="contact-card"><h2>{{ t.contact }}</h2><template v-if="!authReady"><p>{{ t.loading }}</p></template><template v-else-if="!user"><p>{{ t.contactHint }}</p><button class="contact-login" @click="goAuth('detail')">{{ t.loginToSee }} ↗</button></template><template v-else><dl><template v-if="selected.phone"><dt>{{ t.phone }}</dt><dd><a v-if="phoneLink(selected.phone)" class="contact-link" :href="phoneLink(selected.phone)" :aria-label="`${t.callPhone}: ${selected.phone}`">{{ selected.phone }} <span aria-hidden="true">↗</span></a><template v-else>{{ selected.phone }}<small class="contact-link-hint">{{ t.phoneLinkHint }}</small></template></dd></template><template v-if="selected.whatsapp"><dt>{{ t.whatsapp }}</dt><dd><a v-if="whatsappLink(selected.whatsapp)" class="contact-link" :href="whatsappLink(selected.whatsapp)" target="_blank" rel="noopener noreferrer" :aria-label="`${t.openWhatsApp}: ${selected.whatsapp}`">{{ selected.whatsapp }} <span aria-hidden="true">↗</span></a><template v-else>{{ selected.whatsapp }}<small class="contact-link-hint">{{ t.whatsappLinkHint }}</small></template></dd></template><template v-if="selected.telegram"><dt>{{ t.telegram }}</dt><dd><a v-if="telegramLink(selected.telegram)" class="contact-link" :href="telegramLink(selected.telegram)" target="_blank" rel="noopener noreferrer" :aria-label="`${t.openTelegram}: ${selected.telegram}`">{{ selected.telegram }} <span aria-hidden="true">↗</span></a><template v-else>{{ selected.telegram }}<small class="contact-link-hint">{{ t.telegramLinkHint }}</small></template></dd></template></dl></template></section><div class="detail-actions"><button :class="{'is-liked': selected.liked}" :disabled="actionBusy" @click="toggleLike" :aria-label="selected.liked ? t.unlike : t.like">{{ selected.liked ? '♥' : '♡' }} {{ selected.like_count || 0 }} · {{ selected.liked ? t.unlike : t.like }}</button><button v-if="user?.id === selected.author_id" :disabled="actionBusy" @click="editPost(selected)">{{ t.editPost }}</button><button v-if="user?.id === selected.author_id" :disabled="actionBusy" @click="deletePost(selected)">{{ t.deletePost }}</button><button v-else @click="user ? showReport = !showReport : goAuth('detail')">{{ t.report }}</button></div><form v-if="showReport" class="community-form" @submit.prevent="submitReport"><label for="report-reason">{{ t.reportReason }}</label><textarea id="report-reason" v-model="reportReason" required maxlength="1000" rows="3"></textarea><button class="community-submit" :disabled="actionBusy">{{ t.reportSubmit }}</button></form><p v-if="notice" class="form-result" role="status">{{ t[notice] }}</p><section class="comment-area"><h2>{{ t.comments }} <span v-if="commentsState === 'ready'">{{ comments.length }}</span></h2><p v-if="commentsState === 'loading'">{{ t.loading }}</p><p v-else-if="commentsState === 'error'" role="alert">{{ t.loadError }} <button class="text-button" @click="loadComments()">{{ t.retry }}</button></p><p v-else-if="!comments.length">{{ t.noComments }}</p><div v-else class="comment-list"><article v-for="comment in comments" :key="comment.id" class="comment"><strong>{{ comment.author_name }}</strong><small>{{ formatDate(comment.created_at) }}</small><p>{{ comment.body }}</p></article></div><form v-if="user" class="community-form" @submit.prevent="addComment"><label for="comment-body">{{ t.commentPlaceholder }}</label><textarea id="comment-body" v-model="commentBody" required maxlength="2000" rows="3" :placeholder="t.commentPlaceholder"></textarea><button class="community-submit" :disabled="actionBusy">{{ t.commentSubmit }}</button></form><button v-else class="text-button" @click="goAuth('detail')">{{ t.login }} · {{ t.commentPlaceholder }}</button></section></article></template></main></div>
     <div v-else-if="view === 'create'" class="page inner-page editor-page" :class="{ 'editor-page-guest': !authReady || !user }">
       <main v-if="!authReady" class="editor-auth-gate"><p class="status-text" role="status">{{ t.loading }}</p></main>
       <main v-else-if="!user" class="editor-auth-gate">
@@ -516,11 +727,11 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.r
       <header class="page-header"><div><p class="eyebrow">{{ t.profileEyebrow }}</p><h1>{{ ({login:t.authLogin, register:t.authRegister, pending:t.verifyPendingTitle, resend:t.verifyTitle, forgot:t.resetRequestTitle, verify:t.verifyTitle, reset:t.resetTitle})[authMode] }}</h1></div></header>
       <main class="compose-main auth-main">
         <div v-if="authMode === 'login' || authMode === 'register'" class="categories auth-tabs"><button :class="{active: authMode === 'login'}" :disabled="busy" @click="setAuthMode('login')">{{ t.login }}</button><button :class="{active: authMode === 'register'}" :disabled="busy" @click="setAuthMode('register')">{{ t.register }}</button></div>
-        <form v-if="authMode === 'login' || authMode === 'register'" @submit.prevent="submitAuth">
+        <form v-if="authMode === 'login' || authMode === 'register'" :key="authFormVersion" @submit.prevent="submitAuth">
           <template v-if="authMode === 'register'"><label for="display-name">{{ t.displayName }}</label><input id="display-name" v-model="displayName" autocomplete="nickname" maxlength="80" required></template>
           <label for="email">{{ t.email }}</label><input id="email" v-model="email" type="email" autocomplete="email" maxlength="254" required>
-          <label for="password">{{ t.password }}</label><input id="password" v-model="password" type="password" :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'" :minlength="authMode === 'register' ? 8 : undefined" maxlength="128" required>
-          <template v-if="authMode === 'register'"><p class="field-hint">{{ t.passwordHint }}</p><label for="confirm-password">{{ t.confirmPassword }}</label><input id="confirm-password" v-model="passwordConfirm" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></template>
+          <label for="password">{{ t.password }}</label><PasswordInput :key="authMode" id="password" v-model="password" :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'" :minlength="authMode === 'register' ? 8 : undefined" :field-label="t.password" :show-label="t.showPassword" :hide-label="t.hidePassword" :disabled="busy" />
+          <template v-if="authMode === 'register'"><p class="field-hint">{{ t.passwordHint }}</p><label for="confirm-password">{{ t.confirmPassword }}</label><PasswordInput id="confirm-password" v-model="passwordConfirm" autocomplete="new-password" :minlength="8" :field-label="t.confirmPassword" :show-label="t.showPassword" :hide-label="t.hidePassword" :disabled="busy" /></template>
           <button v-if="authMode === 'login'" type="button" class="text-button auth-forgot" :disabled="busy" @click="setAuthMode('forgot')">{{ t.forgotPassword }}</button>
           <button class="primary-button" :disabled="busy" type="submit">{{ busy ? t.sending : authMode === 'login' ? t.login : t.register }}</button>
           <button v-if="notice === 'emailNotVerified'" type="button" class="text-button" :disabled="busy" @click="sendEmailLink('verify')">{{ t.resendVerification }}</button>
@@ -528,15 +739,38 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.r
         <section v-else-if="authMode === 'pending'" class="auth-message"><p>{{ t.verifyPending }}</p><p class="auth-email">{{ email }}</p><button class="primary-button" :disabled="busy" @click="sendEmailLink('verify')">{{ busy ? t.sending : t.resendVerification }}</button><button class="text-button" :disabled="busy" @click="setAuthMode('login')">{{ t.backToLogin }}</button></section>
         <form v-else-if="authMode === 'forgot' || authMode === 'resend'" @submit.prevent="sendEmailLink(authMode === 'forgot' ? 'reset' : 'verify')"><p class="auth-intro">{{ authMode === 'forgot' ? t.resetRequestHelp : t.verifyPending }}</p><label for="recovery-email">{{ t.email }}</label><input id="recovery-email" v-model="email" type="email" autocomplete="email" maxlength="254" required><button class="primary-button" :disabled="busy" type="submit">{{ busy ? t.sending : authMode === 'forgot' ? t.sendReset : t.resendVerification }}</button><button type="button" class="text-button" :disabled="busy" @click="setAuthMode('login')">{{ t.backToLogin }}</button></form>
         <section v-else-if="authMode === 'verify'" class="auth-message"><p>{{ t.verifyHelp }}</p><button class="primary-button" :disabled="busy || !actionToken" @click="verifyEmail">{{ busy ? t.sending : t.verifyButton }}</button><button class="text-button" :disabled="busy" @click="setAuthMode('resend')">{{ t.resendVerification }}</button><button class="text-button" :disabled="busy" @click="setAuthMode('login')">{{ t.backToLogin }}</button></section>
-        <form v-else-if="authMode === 'reset'" @submit.prevent="resetPassword"><p class="auth-intro">{{ t.resetHelp }}</p><label for="new-password">{{ t.newPassword }}</label><input id="new-password" v-model="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required><label for="reset-confirm">{{ t.confirmPassword }}</label><input id="reset-confirm" v-model="passwordConfirm" type="password" autocomplete="new-password" minlength="8" maxlength="128" required><button class="primary-button" :disabled="busy || !actionToken" type="submit">{{ busy ? t.sending : t.resetSubmit }}</button><button type="button" class="text-button" :disabled="busy" @click="setAuthMode('forgot')">{{ t.forgotPassword }}</button></form>
+        <form v-else-if="authMode === 'reset'" @submit.prevent="resetPassword"><p class="auth-intro">{{ t.resetHelp }}</p><label for="new-password">{{ t.newPassword }}</label><PasswordInput id="new-password" v-model="password" autocomplete="new-password" :minlength="8" :field-label="t.newPassword" :show-label="t.showPassword" :hide-label="t.hidePassword" :disabled="busy" /><label for="reset-confirm">{{ t.confirmPassword }}</label><PasswordInput id="reset-confirm" v-model="passwordConfirm" autocomplete="new-password" :minlength="8" :field-label="t.confirmPassword" :show-label="t.showPassword" :hide-label="t.hidePassword" :disabled="busy" /><button class="primary-button" :disabled="busy || !actionToken" type="submit">{{ busy ? t.sending : t.resetSubmit }}</button><button type="button" class="text-button" :disabled="busy" @click="setAuthMode('forgot')">{{ t.forgotPassword }}</button></form>
         <p v-if="notice" class="form-result" :role="['verifySuccess','resetSuccess','resetSent','resendSent'].includes(notice) ? 'status' : 'alert'">{{ t[notice] }}</p>
       </main>
     </div>
     <AdminPanel v-else-if="view === 'admin' && user?.is_admin" :language="language" :api="api" :current-user="user" :image-url="imageUrl" @close="navigate('me')" />
-    <div v-else class="page inner-page"><header class="page-header compact-header"><h1>{{ t.profileTitle }}</h1></header><main class="profile-main"><section class="welcome-card"><div class="profile-avatar">{{ user ? (user.display_name || '?').slice(0, 1) : 'b' }}<span v-if="!user">.</span></div><div class="profile-identity"><h2>{{ user ? user.display_name : t.welcome }}</h2><p>{{ user ? user.email : t.welcomeText }}</p><button v-if="!user" @click="goAuth('me')">{{ t.login }} / {{ t.register }}</button><button v-else @click="logout" :disabled="busy">{{ t.logout }}</button><small v-if="notice" role="alert">{{ t[notice] }}</small></div><div v-if="user && myPostsState === 'ready'" class="profile-post-count"><strong>{{ myPosts.length }}</strong><span>{{ t.myPosts }}</span></div></section><section class="profile-section my-posts-section" aria-labelledby="my-posts-title"><h2 id="my-posts-title" class="profile-label">{{ t.myPosts }}</h2><p v-if="!authReady" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="!user" class="my-posts-message"><p>{{ t.myPostsLogin }}</p><button class="text-button" @click="goAuth('me')">{{ t.login }}</button></div><p v-else-if="myPostsState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="myPostsState === 'error'" class="my-posts-message" role="alert"><p>{{ t.myPostsError }}</p><button class="text-button" @click="loadMyPosts">{{ t.retry }}</button></div><div v-else-if="!myPosts.length" class="my-posts-message"><p>{{ t.myPostsEmpty }}</p><button class="text-button" @click="navigate('create')">{{ t.createFirst }}</button></div><div v-else class="post-grid"><article v-for="item in myPosts" :key="item.id" class="post-card"><button class="card-open" :disabled="item.is_hidden" @click="openPost(item)"><div v-if="item.images?.length && !item.is_hidden" class="card-image"><img :src="imageUrl(item.images[0].url)" :alt="`${item.title} · ${t.photoAlt}`" loading="lazy"></div><div v-else class="card-placeholder"><p class="card-preview">{{ item.body }}</p></div><div class="card-info"><h3>{{ item.title }}</h3><strong v-if="item.price != null" class="card-price">{{ formatPrice(item) }}</strong><div class="card-meta"><span>{{ formatDate(item.created_at) }}</span></div><small v-if="item.visibility === 'private'" class="private-indicator">{{ t.privateVisibility }}</small><small v-if="item.is_hidden">{{ t.hiddenPost }}</small></div></button><button class="delete-card" :disabled="actionBusy" @click="deletePost(item)">{{ t.deletePost }}</button></article></div></section><section class="profile-section"><p class="profile-label">{{ t.settings }}</p><div class="language-setting"><span class="menu-icon"><svg><use href="#i-globe"/></svg></span><div><strong>{{ t.language }}</strong><small>{{ t.languageHint }}</small></div><div class="language-toggle" :aria-label="t.language"><button :class="{ active: language === 'zh' }" :aria-pressed="language === 'zh'" @click="setLanguage('zh')" :disabled="languageBusy">中文</button><button :class="{ active: language === 'en' }" :aria-pressed="language === 'en'" @click="setLanguage('en')" :disabled="languageBusy">EN</button></div></div></section><p v-if="notice === 'languageError' || notice === 'errorAuth' || notice === 'actionError'" class="form-result" role="alert">{{ t[notice] }}</p><button v-if="user?.is_admin" class="menu-row admin-link" @click="navigate('admin')">{{ t.adminPanel }} →</button><section class="about"><strong>{{ t.about }}</strong><p>{{ t.aboutText }}</p></section></main></div>
-    <nav class="bottom-nav" :aria-label="t.navigation"><button type="button" @click="navigate('home')" :class="{active: view === 'home' || view === 'detail'}" :aria-current="view === 'home' || view === 'detail' ? 'page' : undefined"><span class="nav-icon"><svg aria-hidden="true"><use href="#i-home"/></svg></span><span>{{ t.home }}</span></button><button type="button" @click="navigate('create')" :class="{active: view === 'create'}" :aria-current="view === 'create' ? 'page' : undefined"><span class="nav-create"><svg aria-hidden="true"><use href="#i-plus"/></svg></span><span>{{ t.create }}</span></button><button type="button" @click="navigate('me')" :class="{active: view === 'me' || view === 'auth' || view === 'admin'}" :aria-current="view === 'me' || view === 'auth' || view === 'admin' ? 'page' : undefined"><span class="nav-icon"><svg aria-hidden="true"><use href="#i-user"/></svg></span><span>{{ t.me }}</span></button></nav>
+    <div v-else class="page inner-page"><header class="page-header compact-header"><h1>{{ t.profileTitle }}</h1></header><main class="profile-main"><section class="welcome-card"><div class="profile-avatar">{{ user ? (user.display_name || '?').slice(0, 1) : 'b' }}<span v-if="!user">.</span></div><div class="profile-identity"><h2>{{ user ? user.display_name : t.welcome }}</h2><p>{{ user ? user.email : t.welcomeText }}</p><button v-if="!user" @click="goAuth('me')">{{ t.login }} / {{ t.register }}</button><button v-else @click="logout" :disabled="busy">{{ t.logout }}</button><small v-if="notice" role="alert">{{ t[notice] }}</small></div><div v-if="user && myPostsState === 'ready'" class="profile-post-count"><strong>{{ myPosts.length }}</strong><span>{{ t.myPosts }}</span></div></section><section class="profile-section my-posts-section" aria-labelledby="my-posts-title"><h2 id="my-posts-title" class="profile-label">{{ t.myPosts }}</h2><p v-if="!authReady" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="!user" class="my-posts-message"><p>{{ t.myPostsLogin }}</p><button class="text-button" @click="goAuth('me')">{{ t.login }}</button></div><p v-else-if="myPostsState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="myPostsState === 'error'" class="my-posts-message" role="alert"><p>{{ t.myPostsError }}</p><button class="text-button" @click="loadMyPosts">{{ t.retry }}</button></div><div v-else-if="!myPosts.length" class="my-posts-message"><p>{{ t.myPostsEmpty }}</p><button class="text-button" @click="navigate('create')">{{ t.createFirst }}</button></div><div v-else class="post-grid"><article v-for="item in myPosts" :key="item.id" class="post-card"><button class="card-open" :disabled="item.is_hidden" @click="openPost(item)"><div v-if="item.images?.length && !item.is_hidden" class="card-image"><img :src="imageUrl(item.images[0].url)" :alt="`${item.title} · ${t.photoAlt}`" loading="lazy"></div><div v-else class="card-placeholder"><p class="card-preview">{{ item.body }}</p></div><div class="card-info"><h3>{{ item.title }}</h3><strong v-if="item.price != null" class="card-price">{{ formatPrice(item) }}</strong><div class="card-meta"><span>{{ formatDate(item.created_at) }}</span></div><small v-if="item.visibility === 'private'" class="private-indicator">{{ t.privateVisibility }}</small><small v-if="item.is_hidden">{{ t.hiddenPost }}</small></div></button><button type="button" class="my-post-more" :disabled="actionBusy" :aria-label="`${t.postActions}: ${item.title}`" aria-haspopup="dialog" :aria-expanded="postActionsItem?.id === item.id" aria-controls="post-actions-sheet" @click="openPostActions(item, $event)"><span aria-hidden="true">•••</span></button></article></div></section><section class="profile-section"><p class="profile-label">{{ t.settings }}</p><div class="language-setting"><span class="menu-icon"><svg><use href="#i-globe"/></svg></span><div><strong>{{ t.language }}</strong><small>{{ t.languageHint }}</small></div><div class="language-toggle" :aria-label="t.language"><button :class="{ active: language === 'zh' }" :aria-pressed="language === 'zh'" @click="setLanguage('zh')" :disabled="languageBusy">中文</button><button :class="{ active: language === 'en' }" :aria-pressed="language === 'en'" @click="setLanguage('en')" :disabled="languageBusy">EN</button></div></div></section><p v-if="notice === 'languageError' || notice === 'errorAuth' || notice === 'actionError'" class="form-result" role="alert">{{ t[notice] }}</p><button v-if="user?.is_admin" class="menu-row admin-link" @click="navigate('admin')">{{ t.adminPanel }} →</button><section class="about"><strong>{{ t.about }}</strong><p>{{ t.aboutText }}</p></section></main></div>
+    <nav v-if="view !== 'search'" class="bottom-nav" :aria-label="t.navigation"><button type="button" @click="navigate('home')" :class="{active: view === 'home' || view === 'detail'}" :aria-current="view === 'home' || view === 'detail' ? 'page' : undefined"><span class="nav-icon"><svg aria-hidden="true"><use href="#i-home"/></svg></span><span>{{ t.home }}</span></button><button type="button" @click="navigate('create')" :class="{active: view === 'create'}" :aria-current="view === 'create' ? 'page' : undefined"><span class="nav-create"><svg aria-hidden="true"><use href="#i-plus"/></svg></span><span>{{ t.create }}</span></button><button type="button" @click="navigate('me')" :class="{active: view === 'me' || view === 'auth' || view === 'admin'}" :aria-current="view === 'me' || view === 'auth' || view === 'admin' ? 'page' : undefined"><span class="nav-icon"><svg aria-hidden="true"><use href="#i-user"/></svg></span><span>{{ t.me }}</span></button></nav>
   </div>
   <Teleport to="body">
+    <dialog id="post-actions-sheet" ref="postActionsSheet" class="editor-sheet post-actions-sheet" aria-modal="true" aria-labelledby="post-actions-title" @close="finishPostActions" @click="postActionsBackdrop">
+      <div v-if="postActionsItem" class="editor-sheet-content">
+        <header class="editor-sheet-header"><h2 id="post-actions-title">{{ t.postActions }}</h2><button type="button" class="sheet-close" :aria-label="t.close" @click="closePostActions"><svg aria-hidden="true"><use href="#i-plus"/></svg></button></header>
+        <p v-if="!postSocialLinks && !postActionsItem.is_hidden && postActionsItem.visibility === 'public'" class="post-share-notice" role="status">{{ t.shareLinkUnavailable }}</p>
+        <section v-if="postSocialLinks" class="post-share-section" :aria-label="t.shareTo">
+          <p class="post-share-title">{{ t.shareTo }}</p>
+          <div class="post-share-grid">
+            <a :href="postSocialLinks.facebook" target="_blank" rel="noopener noreferrer" aria-label="Facebook"><span class="post-share-icon share-facebook" aria-hidden="true">f</span><span>Facebook</span></a>
+            <a :href="postSocialLinks.whatsapp" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp"><span class="post-share-icon" aria-hidden="true">W</span><span>WhatsApp</span></a>
+            <a :href="postSocialLinks.telegram" target="_blank" rel="noopener noreferrer" aria-label="Telegram"><span class="post-share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 11.5 21 4l-4.5 16-4-6-4 3 .5-5.5L21 4"/></svg></span><span>Telegram</span></a>
+            <button type="button" :aria-label="`${t.wechat} · ${t.shareSystem}`" @click="shareViaSystem('wechat')"><span class="post-share-icon share-wechat" aria-hidden="true">微</span><span>{{ t.wechat }}</span><small>{{ t.shareSystem }}</small></button>
+            <button type="button" :aria-label="`Instagram · ${t.shareSystem}`" @click="shareViaSystem('instagram')"><span class="post-share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="5"/><circle cx="12" cy="12" r="3.5"/><circle cx="17" cy="7" r=".6"/></svg></span><span>Instagram</span><small>{{ t.shareSystem }}</small></button>
+            <button type="button" @click="copyPostLink()"><span class="post-share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 13.5a4 4 0 0 0 5.7 0l2.8-2.8A4 4 0 0 0 12.8 5L11 6.8M14 10.5a4 4 0 0 0-5.7 0l-2.8 2.8a4 4 0 0 0 5.7 5.7l1.8-1.8"/></svg></span><span>{{ t.copyLink }}</span></button>
+          </div>
+          <p v-if="postShareNotice" class="post-share-notice" role="status">{{ t[postShareNotice] }}</p>
+          <input v-if="postShareManual" id="post-actions-share-url" class="post-share-url" :value="postShareManual" readonly :aria-label="t.shareSelectCopy" @focus="$event.target.select()" @click="$event.target.select()">
+        </section>
+        <div class="post-share-grid post-actions-grid">
+          <button v-if="!postActionsItem.is_hidden" type="button" @click="selectPostAction('edit')"><span class="post-share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m4 20 4.2-.8L19 8.4a2.1 2.1 0 0 0-3-3L5.2 16.2 4 20ZM14.5 6.9l2.6 2.6"/></svg></span><span>{{ t.editPost }}</span></button>
+          <button type="button" @click="selectPostAction('delete')"><span class="post-share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2m3 0-1 12H7L6 7m4 4v5m4-5v5"/></svg></span><span>{{ t.deletePost }}</span></button>
+        </div>
+      </div>
+    </dialog>
     <dialog id="editor-bottom-sheet" ref="editorSheet" class="editor-sheet" aria-modal="true" aria-labelledby="editor-sheet-title" @close="finishEditorSheet" @click="handleEditorBackdrop" @keydown="trapEditorSheetFocus">
       <div v-if="sheetKind" class="editor-sheet-content">
         <header class="editor-sheet-header">
