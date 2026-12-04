@@ -6,6 +6,7 @@ import EditPost from './EditPost.vue'
 import PhotoGallery from './PhotoGallery.vue'
 import { postShareUrl, socialShareLinks } from './share.js'
 import { phoneLink, whatsappLink, telegramLink } from './contactLinks.js'
+import { PhHeart, PhChatCircle, PhPencilSimple, PhDotsThree, PhFlag, PhSmiley } from '@phosphor-icons/vue'
 
 const messages = {
   zh: {
@@ -33,6 +34,10 @@ Object.assign(messages.zh, { editPost: '编辑帖子', editSave: '保存修改',
 Object.assign(messages.en, { editPost: 'Edit post', editSave: 'Save changes', editSaving: 'Saving…', editLoadError: 'Could not load this post. Please try again.', editError: 'Could not save your changes. Check your input or try again.', editConflict: 'This post has changed elsewhere. Go back and reopen it to avoid overwriting newer changes.', editUnavailable: 'Editing is temporarily unavailable. Please try again later.', editPreview: 'Local preview: you can try the editor; saving will be available after the server is updated.' })
 Object.assign(messages.zh, { callPhone: '拨打电话', openWhatsApp: '打开 WhatsApp 聊天', openTelegram: '打开 Telegram 聊天', phoneLinkHint: '请复制号码后拨打。', whatsappLinkHint: '填写带国际区号的号码（如 +86）即可打开聊天。', telegramLinkHint: '请填写带国际区号的号码或 Telegram 用户名。' })
 Object.assign(messages.en, { callPhone: 'Call phone number', openWhatsApp: 'Open WhatsApp chat', openTelegram: 'Open Telegram chat', phoneLinkHint: 'Copy the number to call it.', whatsappLinkHint: 'Use a number with its international prefix (such as +44) to open a chat.', telegramLinkHint: 'Use a number with its international prefix or a Telegram username.' })
+Object.assign(messages.zh, { writeSomething: '说点什么…', commentCount: '条评论', morePostActions: '更多帖子操作', replyLogin: '登录后发表评论' })
+Object.assign(messages.en, { writeSomething: 'Write a comment…', commentCount: 'comments', morePostActions: 'More post options', replyLogin: 'Log in to comment' })
+Object.assign(messages.zh, { sendComment: '发送', commentEmoji: '常用表情', insertEmoji: '插入表情' })
+Object.assign(messages.en, { sendComment: 'Send', commentEmoji: 'Common emoji', insertEmoji: 'Insert emoji' })
 messages.zh.photoNavigation = '选择图片'
 messages.en.photoNavigation = 'Choose photo'
 messages.zh.editorTitlePlaceholder = '添加标题'
@@ -160,7 +165,39 @@ const sheetKind = ref(null), editorSheet = ref(null), sheetCloseButton = ref(nul
 let sheetTrigger = null, savedSheetOverflow = null
 const postActionsSheet = ref(null), postActionsItem = ref(null), postShareNotice = ref(''), postShareManual = ref('')
 let postActionsTrigger = null, postActionsOverflow = null
-const comments = ref([]), commentsState = ref('loading'), commentBody = ref(''), reportReason = ref(''), showReport = ref(false), actionBusy = ref(false), languageBusy = ref(false)
+const comments = ref([]), commentsState = ref('loading'), commentBody = ref(''), commentSheet = ref(null), commentSheetOpen = ref(false), commentError = ref(''), reportReason = ref(''), showReport = ref(false), actionBusy = ref(false), languageBusy = ref(false)
+const commentField = ref(null)
+const commentEmojiOpen = ref(false)
+// Twemoji graphics © Twitter, Inc. and contributors, CC BY 4.0:
+// https://github.com/jdecked/twemoji · https://creativecommons.org/licenses/by/4.0/
+const emojiArtwork = import.meta.glob('./assets/emoji/*.svg', { eager: true, query: '?url', import: 'default' })
+function emojiImage(value) {
+  const codepoints = Array.from(value).map(char => char.codePointAt(0)).filter(codepoint => codepoint !== 0xfe0f)
+  return emojiArtwork[`./assets/emoji/${codepoints.map(codepoint => codepoint.toString(16)).join('-')}.svg`]
+}
+const commentEmojis = [
+  { value: '😊', zh: '微笑', en: 'smile' }, { value: '😂', zh: '笑哭', en: 'laugh' },
+  { value: '🥰', zh: '喜欢', en: 'love' }, { value: '😍', zh: '心动', en: 'heart eyes' },
+  { value: '👍', zh: '赞', en: 'thumbs up' }, { value: '❤️', zh: '爱心', en: 'heart' },
+  { value: '👏', zh: '鼓掌', en: 'applause' }, { value: '🎉', zh: '庆祝', en: 'celebration' },
+  { value: '😁', zh: '咧嘴笑', en: 'grin' }, { value: '😄', zh: '开心', en: 'happy' },
+  { value: '😆', zh: '大笑', en: 'big laugh' }, { value: '🤣', zh: '笑得打滚', en: 'rolling laughter' },
+  { value: '😉', zh: '眨眼', en: 'wink' }, { value: '😎', zh: '酷', en: 'cool' },
+  { value: '🤗', zh: '拥抱', en: 'hug' }, { value: '😘', zh: '亲吻', en: 'kiss' },
+  { value: '🤔', zh: '思考', en: 'thinking' }, { value: '😮', zh: '惊讶', en: 'surprised' },
+  { value: '😢', zh: '难过', en: 'sad' }, { value: '😭', zh: '大哭', en: 'crying' },
+  { value: '😅', zh: '汗', en: 'sweat smile' }, { value: '🙈', zh: '害羞', en: 'shy' },
+  { value: '🙌', zh: '举手', en: 'raised hands' }, { value: '🙏', zh: '感谢', en: 'thank you' },
+  { value: '💪', zh: '加油', en: 'strong' }, { value: '👌', zh: '好的', en: 'okay' },
+  { value: '👋', zh: '挥手', en: 'wave' }, { value: '🤝', zh: '握手', en: 'handshake' },
+  { value: '💕', zh: '两颗心', en: 'two hearts' }, { value: '💖', zh: '闪亮的心', en: 'sparkling heart' },
+  { value: '💚', zh: '绿心', en: 'green heart' }, { value: '🌷', zh: '郁金香', en: 'tulip' },
+  { value: '🌸', zh: '樱花', en: 'cherry blossom' }, { value: '🌟', zh: '星星', en: 'star' },
+  { value: '✨', zh: '闪亮', en: 'sparkles' }, { value: '🔥', zh: '火', en: 'fire' },
+  { value: '🎁', zh: '礼物', en: 'gift' }, { value: '🎂', zh: '蛋糕', en: 'cake' },
+  { value: '☕', zh: '咖啡', en: 'coffee' }, { value: '🌈', zh: '彩虹', en: 'rainbow' },
+]
+let commentSheetTrigger = null, commentSheetOverflow = null
 let commentRequest = 0
 const base = import.meta.env.BASE_URL
 function imageUrl(url) { return url?.startsWith('/api/') ? `${base}${url.slice(1)}` : url }
@@ -222,7 +259,7 @@ async function openPostActions(item, event) {
   postActionsOverflow = { html: document.documentElement.style.overflow, body: document.body.style.overflow }
   document.documentElement.style.overflow = document.body.style.overflow = 'hidden'
   await nextTick()
-  if (!postActionsSheet.value || view.value !== 'me' || !user.value) { finishPostActions(); return }
+  if (!postActionsSheet.value || !((view.value === 'me' && user.value) || view.value === 'detail')) { finishPostActions(); return }
   postActionsSheet.value.showModal()
 }
 function finishPostActions() {
@@ -233,7 +270,7 @@ function finishPostActions() {
   }
   postActionsItem.value = null
   postShareNotice.value = ''; postShareManual.value = ''
-  if (postActionsTrigger?.isConnected && view.value === 'me' && user.value) postActionsTrigger.focus({ preventScroll: true })
+  if (postActionsTrigger?.isConnected && ((view.value === 'me' && user.value) || view.value === 'detail')) postActionsTrigger.focus({ preventScroll: true })
   postActionsTrigger = null
 }
 function closePostActions() {
@@ -284,11 +321,15 @@ function selectPostAction(action) {
   const item = postActionsItem.value
   if (!item) return
   closePostActions()
-  if (action === 'edit' && !item.is_hidden) editPost(item)
-  else if (action === 'delete') deletePost(item)
+  if (action === 'edit' && !item.is_hidden && user.value?.id === item.author_id) editPost(item)
+  else if (action === 'delete' && user.value?.id === item.author_id) deletePost(item)
+  else if (action === 'report' && user.value?.id !== item.author_id) {
+    if (!user.value) goAuth('detail')
+    else { showReport.value = true; nextTick(() => document.getElementById('report-reason')?.focus()) }
+  }
 }
 watch([view, user], ([destination, account]) => {
-  if (postActionsItem.value && (destination !== 'me' || !account)) closePostActions()
+  if (postActionsItem.value && !((destination === 'me' && account) || destination === 'detail')) closePostActions()
 })
 
 async function api(path, options = {}) {
@@ -403,6 +444,7 @@ function urlFor(destination, publicId) {
   return url.pathname + url.search + url.hash
 }
 async function openPost(post, push = true) {
+  if (commentSheetOpen.value) closeCommentSheet()
   const request = ++detailRequest
   selected.value = post
   detailState.value = 'loading'
@@ -548,6 +590,66 @@ function actionFailure(error) {
   if (error.status === 401) { user.value = null; notice.value = 'errorAuth' }
   else notice.value = 'actionError'
 }
+function showComments() {
+  document.getElementById('post-comments')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+function updateCommentKeyboard() {
+  const viewport = window.visualViewport
+  if (!viewport || !commentSheet.value) return
+  const offset = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
+  commentSheet.value.style.setProperty('--comment-keyboard-offset', `${offset}px`)
+}
+function finishCommentSheet() {
+  window.visualViewport?.removeEventListener('resize', updateCommentKeyboard)
+  window.visualViewport?.removeEventListener('scroll', updateCommentKeyboard)
+  commentSheet.value?.style.removeProperty('--comment-keyboard-offset')
+  if (commentSheetOverflow) {
+    document.documentElement.style.overflow = commentSheetOverflow.html
+    document.body.style.overflow = commentSheetOverflow.body
+    commentSheetOverflow = null
+  }
+  commentSheetOpen.value = false
+  if (commentSheetTrigger?.isConnected && view.value === 'detail') commentSheetTrigger.focus({ preventScroll: true })
+  commentSheetTrigger = null
+}
+function closeCommentSheet() {
+  if (commentSheet.value?.open) commentSheet.value.close()
+  else finishCommentSheet()
+}
+function commentSheetBackdrop(event) {
+  if (event.target !== commentSheet.value) return
+  const bounds = commentSheet.value.getBoundingClientRect()
+  if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeCommentSheet()
+}
+function insertCommentEmoji(emoji) {
+  const field = commentField.value
+  if (!field) return
+  const start = field.selectionStart ?? commentBody.value.length
+  const end = field.selectionEnd ?? start
+  const next = commentBody.value.slice(0, start) + emoji + commentBody.value.slice(end)
+  if (next.length > 2000) return
+  commentBody.value = next
+  commentError.value = ''
+  nextTick(() => {
+    field.focus({ preventScroll: true })
+    field.setSelectionRange(start + emoji.length, start + emoji.length)
+  })
+}
+function startComment(event) {
+  if (!user.value) { goAuth('detail'); return }
+  if (!commentSheet.value || commentSheetOpen.value) return
+  commentSheetTrigger = event.currentTarget
+  commentError.value = ''
+  commentSheetOverflow = { html: document.documentElement.style.overflow, body: document.body.style.overflow }
+  document.documentElement.style.overflow = document.body.style.overflow = 'hidden'
+  commentSheetOpen.value = true
+  commentSheet.value.showModal()
+  window.visualViewport?.addEventListener('resize', updateCommentKeyboard)
+  window.visualViewport?.addEventListener('scroll', updateCommentKeyboard)
+  updateCommentKeyboard()
+  document.getElementById('comment-body')?.focus({ preventScroll: true })
+}
+watch([view, user], ([destination, account]) => { if (commentSheetOpen.value && (destination !== 'detail' || !account)) closeCommentSheet() })
 async function toggleLike() {
   if (!requireLogin() || actionBusy.value) return
   actionBusy.value = true; notice.value = ''
@@ -556,9 +658,15 @@ async function toggleLike() {
 }
 async function addComment() {
   if (!requireLogin() || actionBusy.value || !commentBody.value.trim()) return
-  actionBusy.value = true; notice.value = ''
-  try { await api(`/posts/${selected.value.id}/comments`, {method:'POST',body:JSON.stringify({body:commentBody.value.trim()})}); commentBody.value = ''; await loadComments() }
-  catch (error) { actionFailure(error) } finally { actionBusy.value = false }
+  const postId = selected.value.id
+  actionBusy.value = true; commentError.value = ''; notice.value = ''
+  try {
+    await api(`/posts/${postId}/comments`, {method:'POST',body:JSON.stringify({body:commentBody.value.trim()})})
+    if (view.value === 'detail' && selected.value?.id === postId) { commentBody.value = ''; closeCommentSheet(); await loadComments(postId) }
+  } catch (error) {
+    if (error.status === 401) { actionFailure(error); goAuth('detail') }
+    else commentError.value = 'actionError'
+  } finally { actionBusy.value = false }
 }
 async function submitReport() {
   if (!requireLogin() || actionBusy.value || !reportReason.value.trim()) return
@@ -637,12 +745,12 @@ history.replaceState({ view: view.value, postId: initialLegacyPostId, postPublic
 window.addEventListener('popstate', handleBack)
 window.addEventListener('hashchange', handleAuthFragment)
 onMounted(async () => { loadCapabilities(); await refreshUser(); if (deepLinkId && view.value === 'detail') openPost({ id: initialLegacyPostId, public_id: initialPublicPostId }, false); await loadPosts() })
-onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.removeEventListener('hashchange', handleAuthFragment); if (editorSheet.value?.open) editorSheet.value.close(); if (postActionsSheet.value?.open) postActionsSheet.value.close(); finishPostActions(); restoreSheetScroll(); clearPhotos() })
+onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.removeEventListener('hashchange', handleAuthFragment); if (editorSheet.value?.open) editorSheet.value.close(); if (postActionsSheet.value?.open) postActionsSheet.value.close(); if (commentSheet.value?.open) commentSheet.value.close(); finishCommentSheet(); finishPostActions(); restoreSheetScroll(); clearPhotos() })
 </script>
 
 <template>
   <svg class="icon-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-5v-7h-4v7H5a2 2 0 0 1-2-2z"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></symbol><symbol id="i-arrow" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol><symbol id="i-share" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m16.2 16.2 4.1 4.1"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/></symbol></svg>
-  <div class="app-shell" :class="{ 'app-shell-search': view === 'search' }">
+  <div class="app-shell" :class="{ 'app-shell-search': view === 'search', 'app-shell-detail': view === 'detail' }">
     <div v-if="view === 'home'" class="page home-page">
       <header class="main-header"><button class="brand" @click="navigate('home')" :aria-label="`BeNote · ${t.home}`"><span class="brand-mark">b<span>.</span></span><strong>BeNote</strong></button><span class="header-title">{{ t.discover }}</span><button type="button" class="header-search icon-button" @click="navigate('search')" :aria-label="t.searchPosts"><svg aria-hidden="true"><use href="#i-search"/></svg></button></header>
       <main><p v-if="notice === 'languageError' || notice === 'errorAuth'" class="form-result" role="alert">{{ t[notice] }}</p><section id="feed" class="feed">
@@ -672,7 +780,60 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.r
       </main>
     </div>
     <EditPost v-else-if="view === 'edit' && selected?.id" :post-id="selected.id" :api="api" :image-url="imageUrl" :t="t" :can-save="postEditAvailable" :private-posts-available="privatePostsAvailable" @cancel="historyBack" @saved="editSaved" @auth-error="user = null"/>
-    <div v-else-if="view === 'detail'" class="page detail-page"><header class="sub-header"><button class="icon-button" @click="historyBack" :aria-label="t.back"><svg><use href="#i-arrow"/></svg></button><div v-if="detailState === 'ready'" class="detail-author"><span class="avatar sage">{{ (selected.author_name || '?').slice(0, 1) }}</span><span><strong>{{ selected.author_name }}</strong><small>{{ formatDate(selected.created_at) }}</small></span></div><button v-if="detailState === 'ready' && selected.visibility !== 'private' && selected.public_id" class="icon-button share-button" @click="sharePost" :aria-label="t.share"><svg><use href="#i-share"/></svg><span>{{ t.share }}</span></button></header><main><p v-if="detailState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="detailState === 'error'" class="status-text" role="alert">{{ t.loadError }} <button class="text-button" @click="openPost(selected, false)">{{ t.retry }}</button></div><template v-else><PhotoGallery v-if="selected.images?.length" :key="selected.id" :images="selected.images" :title="selected.title" :image-url="imageUrl" :t="t"/><article class="detail-copy"><p v-if="shareMessage" class="form-result" role="status">{{ t[shareMessage] }}</p><div v-if="shareLink" class="share-manual"><label for="share-url">{{ t.shareManual }}</label><input id="share-url" :value="shareLink" readonly @focus="$event.target.select()" @click="$event.target.select()"></div><h1>{{ selected.title }}</h1><span v-if="selected.visibility === 'private'" class="private-indicator">{{ t.privateVisibility }}</span><p class="post-body">{{ selected.body }}</p><p v-if="selected.price != null" class="detail-price">{{ formatPrice(selected) }}</p><span class="post-date">{{ formatDate(selected.created_at) }}</span><section v-if="selected.has_contacts" class="contact-card"><h2>{{ t.contact }}</h2><template v-if="!authReady"><p>{{ t.loading }}</p></template><template v-else-if="!user"><p>{{ t.contactHint }}</p><button class="contact-login" @click="goAuth('detail')">{{ t.loginToSee }} ↗</button></template><template v-else><dl><template v-if="selected.phone"><dt>{{ t.phone }}</dt><dd><a v-if="phoneLink(selected.phone)" class="contact-link" :href="phoneLink(selected.phone)" :aria-label="`${t.callPhone}: ${selected.phone}`">{{ selected.phone }} <span aria-hidden="true">↗</span></a><template v-else>{{ selected.phone }}<small class="contact-link-hint">{{ t.phoneLinkHint }}</small></template></dd></template><template v-if="selected.whatsapp"><dt>{{ t.whatsapp }}</dt><dd><a v-if="whatsappLink(selected.whatsapp)" class="contact-link" :href="whatsappLink(selected.whatsapp)" target="_blank" rel="noopener noreferrer" :aria-label="`${t.openWhatsApp}: ${selected.whatsapp}`">{{ selected.whatsapp }} <span aria-hidden="true">↗</span></a><template v-else>{{ selected.whatsapp }}<small class="contact-link-hint">{{ t.whatsappLinkHint }}</small></template></dd></template><template v-if="selected.telegram"><dt>{{ t.telegram }}</dt><dd><a v-if="telegramLink(selected.telegram)" class="contact-link" :href="telegramLink(selected.telegram)" target="_blank" rel="noopener noreferrer" :aria-label="`${t.openTelegram}: ${selected.telegram}`">{{ selected.telegram }} <span aria-hidden="true">↗</span></a><template v-else>{{ selected.telegram }}<small class="contact-link-hint">{{ t.telegramLinkHint }}</small></template></dd></template></dl></template></section><div class="detail-actions"><button :class="{'is-liked': selected.liked}" :disabled="actionBusy" @click="toggleLike" :aria-label="selected.liked ? t.unlike : t.like">{{ selected.liked ? '♥' : '♡' }} {{ selected.like_count || 0 }} · {{ selected.liked ? t.unlike : t.like }}</button><button v-if="user?.id === selected.author_id" :disabled="actionBusy" @click="editPost(selected)">{{ t.editPost }}</button><button v-if="user?.id === selected.author_id" :disabled="actionBusy" @click="deletePost(selected)">{{ t.deletePost }}</button><button v-else @click="user ? showReport = !showReport : goAuth('detail')">{{ t.report }}</button></div><form v-if="showReport" class="community-form" @submit.prevent="submitReport"><label for="report-reason">{{ t.reportReason }}</label><textarea id="report-reason" v-model="reportReason" required maxlength="1000" rows="3"></textarea><button class="community-submit" :disabled="actionBusy">{{ t.reportSubmit }}</button></form><p v-if="notice" class="form-result" role="status">{{ t[notice] }}</p><section class="comment-area"><h2>{{ t.comments }} <span v-if="commentsState === 'ready'">{{ comments.length }}</span></h2><p v-if="commentsState === 'loading'">{{ t.loading }}</p><p v-else-if="commentsState === 'error'" role="alert">{{ t.loadError }} <button class="text-button" @click="loadComments()">{{ t.retry }}</button></p><p v-else-if="!comments.length">{{ t.noComments }}</p><div v-else class="comment-list"><article v-for="comment in comments" :key="comment.id" class="comment"><strong>{{ comment.author_name }}</strong><small>{{ formatDate(comment.created_at) }}</small><p>{{ comment.body }}</p></article></div><form v-if="user" class="community-form" @submit.prevent="addComment"><label for="comment-body">{{ t.commentPlaceholder }}</label><textarea id="comment-body" v-model="commentBody" required maxlength="2000" rows="3" :placeholder="t.commentPlaceholder"></textarea><button class="community-submit" :disabled="actionBusy">{{ t.commentSubmit }}</button></form><button v-else class="text-button" @click="goAuth('detail')">{{ t.login }} · {{ t.commentPlaceholder }}</button></section></article></template></main></div>
+    <div v-else-if="view === 'detail'" class="page detail-page">
+      <header class="sub-header">
+        <button class="icon-button" @click="historyBack" :aria-label="t.back"><svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
+        <div v-if="detailState === 'ready'" class="detail-author"><span class="avatar sage">{{ (selected.author_name || '?').slice(0, 1) }}</span><strong>{{ selected.author_name }}</strong></div>
+        <template v-if="detailState === 'ready'">
+          <button v-if="selected.visibility !== 'private' && selected.public_id" class="icon-button detail-share" @click="sharePost" :aria-label="t.share"><svg aria-hidden="true"><use href="#i-share"/></svg></button>
+          <button class="icon-button detail-more" type="button" aria-haspopup="dialog" aria-controls="post-actions-sheet" :aria-expanded="postActionsItem?.id === selected.id" :aria-label="t.morePostActions" @click="openPostActions(selected, $event)"><PhDotsThree :size="24" weight="bold" aria-hidden="true"/></button>
+        </template>
+      </header>
+      <main>
+        <p v-if="detailState === 'loading'" class="status-text" role="status">{{ t.loading }}</p>
+        <div v-else-if="detailState === 'error'" class="status-text" role="alert">{{ t.loadError }} <button class="text-button" @click="openPost(selected, false)">{{ t.retry }}</button></div>
+        <template v-else>
+          <PhotoGallery v-if="selected.images?.length" :key="selected.id" :images="selected.images" :title="selected.title" :image-url="imageUrl" :t="t"/>
+          <article class="detail-copy">
+            <p v-if="shareMessage" class="form-result" role="status">{{ t[shareMessage] }}</p>
+            <div v-if="shareLink" class="share-manual"><label for="share-url">{{ t.shareManual }}</label><input id="share-url" :value="shareLink" readonly @focus="$event.target.select()" @click="$event.target.select()"></div>
+            <h1>{{ selected.title }}</h1>
+            <span v-if="selected.visibility === 'private'" class="private-indicator">{{ t.privateVisibility }}</span>
+            <p class="post-body">{{ selected.body }}</p>
+            <p v-if="selected.price != null" class="detail-price">{{ formatPrice(selected) }}</p>
+            <span class="post-date">{{ formatDate(selected.created_at) }}</span>
+            <section v-if="selected.has_contacts" class="contact-card">
+              <h2>{{ t.contact }}</h2>
+              <template v-if="!authReady"><p>{{ t.loading }}</p></template>
+              <template v-else-if="!user"><p>{{ t.contactHint }}</p><button class="contact-login" @click="goAuth('detail')">{{ t.loginToSee }} ↗</button></template>
+              <template v-else><dl>
+                <template v-if="selected.phone"><dt>{{ t.phone }}</dt><dd><a v-if="phoneLink(selected.phone)" class="contact-link" :href="phoneLink(selected.phone)" :aria-label="`${t.callPhone}: ${selected.phone}`">{{ selected.phone }} <span aria-hidden="true">↗</span></a><template v-else>{{ selected.phone }}<small class="contact-link-hint">{{ t.phoneLinkHint }}</small></template></dd></template>
+                <template v-if="selected.whatsapp"><dt>{{ t.whatsapp }}</dt><dd><a v-if="whatsappLink(selected.whatsapp)" class="contact-link" :href="whatsappLink(selected.whatsapp)" target="_blank" rel="noopener noreferrer" :aria-label="`${t.openWhatsApp}: ${selected.whatsapp}`">{{ selected.whatsapp }} <span aria-hidden="true">↗</span></a><template v-else>{{ selected.whatsapp }}<small class="contact-link-hint">{{ t.whatsappLinkHint }}</small></template></dd></template>
+                <template v-if="selected.telegram"><dt>{{ t.telegram }}</dt><dd><a v-if="telegramLink(selected.telegram)" class="contact-link" :href="telegramLink(selected.telegram)" target="_blank" rel="noopener noreferrer" :aria-label="`${t.openTelegram}: ${selected.telegram}`">{{ selected.telegram }} <span aria-hidden="true">↗</span></a><template v-else>{{ selected.telegram }}<small class="contact-link-hint">{{ t.telegramLinkHint }}</small></template></dd></template>
+              </dl></template>
+            </section>
+            <form v-if="showReport" class="community-form detail-report" @submit.prevent="submitReport"><label for="report-reason">{{ t.reportReason }}</label><textarea id="report-reason" v-model="reportReason" required maxlength="1000" rows="3"></textarea><button class="community-submit" :disabled="actionBusy">{{ t.reportSubmit }}</button></form>
+            <p v-if="notice" class="form-result" role="status">{{ t[notice] }}</p>
+          </article>
+          <section id="post-comments" class="comment-area detail-comments">
+            <h2>{{ t.comments }} <span v-if="commentsState === 'ready'">{{ comments.length }}</span></h2>
+            <div class="comment-compose-row">
+              <span class="avatar sage comment-avatar" aria-hidden="true">{{ user ? (user.display_name || '?').slice(0, 1) : 'b' }}</span>
+              <button type="button" class="comment-login-prompt" aria-haspopup="dialog" aria-controls="comment-sheet" :aria-expanded="commentSheetOpen" @click="startComment">{{ user ? t.writeSomething : t.replyLogin }}</button>
+            </div>
+            <p v-if="commentsState === 'loading'">{{ t.loading }}</p>
+            <p v-else-if="commentsState === 'error'" role="alert">{{ t.loadError }} <button class="text-button" @click="loadComments()">{{ t.retry }}</button></p>
+            <p v-else-if="!comments.length">{{ t.noComments }}</p>
+            <div v-else class="comment-list"><article v-for="comment in comments" :key="comment.id" class="comment detail-comment"><span class="avatar sage comment-avatar" aria-hidden="true">{{ (comment.author_name || '?').slice(0, 1) }}</span><div class="comment-content"><strong>{{ comment.author_name }}</strong><p>{{ comment.body }}</p><small>{{ formatDate(comment.created_at) }}</small></div></article></div>
+          </section>
+        </template>
+      </main>
+      <nav v-if="detailState === 'ready'" class="detail-action-bar" :aria-label="t.postActions">
+        <button type="button" class="detail-comment-prompt" aria-haspopup="dialog" aria-controls="comment-sheet" :aria-expanded="commentSheetOpen" @click="startComment"><PhPencilSimple :size="19" aria-hidden="true"/><span>{{ t.writeSomething }}</span></button>
+        <button type="button" class="detail-action-button" :class="{ 'is-liked': selected.liked }" :disabled="actionBusy" :aria-label="selected.liked ? t.unlike : t.like" :aria-pressed="!!selected.liked" @click="toggleLike"><PhHeart :size="24" :weight="selected.liked ? 'fill' : 'regular'" aria-hidden="true"/><span>{{ selected.like_count || 0 }}</span></button>
+        <button type="button" class="detail-action-button" :aria-label="t.comments" @click="showComments"><PhChatCircle :size="24" aria-hidden="true"/><span>{{ commentsState === 'ready' ? comments.length : '–' }}</span></button>
+      </nav>
+    </div>
     <div v-else-if="view === 'create'" class="page inner-page editor-page" :class="{ 'editor-page-guest': !authReady || !user }">
       <main v-if="!authReady" class="editor-auth-gate"><p class="status-text" role="status">{{ t.loading }}</p></main>
       <main v-else-if="!user" class="editor-auth-gate">
@@ -745,9 +906,22 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.r
     </div>
     <AdminPanel v-else-if="view === 'admin' && user?.is_admin" :language="language" :api="api" :current-user="user" :image-url="imageUrl" @close="navigate('me')" />
     <div v-else class="page inner-page"><header class="page-header compact-header"><h1>{{ t.profileTitle }}</h1></header><main class="profile-main"><section class="welcome-card"><div class="profile-avatar">{{ user ? (user.display_name || '?').slice(0, 1) : 'b' }}<span v-if="!user">.</span></div><div class="profile-identity"><h2>{{ user ? user.display_name : t.welcome }}</h2><p>{{ user ? user.email : t.welcomeText }}</p><button v-if="!user" @click="goAuth('me')">{{ t.login }} / {{ t.register }}</button><button v-else @click="logout" :disabled="busy">{{ t.logout }}</button><small v-if="notice" role="alert">{{ t[notice] }}</small></div><div v-if="user && myPostsState === 'ready'" class="profile-post-count"><strong>{{ myPosts.length }}</strong><span>{{ t.myPosts }}</span></div></section><section class="profile-section my-posts-section" aria-labelledby="my-posts-title"><h2 id="my-posts-title" class="profile-label">{{ t.myPosts }}</h2><p v-if="!authReady" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="!user" class="my-posts-message"><p>{{ t.myPostsLogin }}</p><button class="text-button" @click="goAuth('me')">{{ t.login }}</button></div><p v-else-if="myPostsState === 'loading'" class="status-text" role="status">{{ t.loading }}</p><div v-else-if="myPostsState === 'error'" class="my-posts-message" role="alert"><p>{{ t.myPostsError }}</p><button class="text-button" @click="loadMyPosts">{{ t.retry }}</button></div><div v-else-if="!myPosts.length" class="my-posts-message"><p>{{ t.myPostsEmpty }}</p><button class="text-button" @click="navigate('create')">{{ t.createFirst }}</button></div><div v-else class="post-grid"><article v-for="item in myPosts" :key="item.id" class="post-card"><button class="card-open" :disabled="item.is_hidden" @click="openPost(item)"><div v-if="item.images?.length && !item.is_hidden" class="card-image"><img :src="imageUrl(item.images[0].url)" :alt="`${item.title} · ${t.photoAlt}`" loading="lazy"></div><div v-else class="card-placeholder"><p class="card-preview">{{ item.body }}</p></div><div class="card-info"><h3>{{ item.title }}</h3><strong v-if="item.price != null" class="card-price">{{ formatPrice(item) }}</strong><div class="card-meta"><span>{{ formatDate(item.created_at) }}</span></div><small v-if="item.visibility === 'private'" class="private-indicator">{{ t.privateVisibility }}</small><small v-if="item.is_hidden">{{ t.hiddenPost }}</small></div></button><button type="button" class="my-post-more" :disabled="actionBusy" :aria-label="`${t.postActions}: ${item.title}`" aria-haspopup="dialog" :aria-expanded="postActionsItem?.id === item.id" aria-controls="post-actions-sheet" @click="openPostActions(item, $event)"><span aria-hidden="true">•••</span></button></article></div></section><section class="profile-section"><p class="profile-label">{{ t.settings }}</p><div class="language-setting"><span class="menu-icon"><svg><use href="#i-globe"/></svg></span><div><strong>{{ t.language }}</strong><small>{{ t.languageHint }}</small></div><div class="language-toggle" :aria-label="t.language"><button :class="{ active: language === 'zh' }" :aria-pressed="language === 'zh'" @click="setLanguage('zh')" :disabled="languageBusy">中文</button><button :class="{ active: language === 'en' }" :aria-pressed="language === 'en'" @click="setLanguage('en')" :disabled="languageBusy">EN</button></div></div></section><p v-if="notice === 'languageError' || notice === 'errorAuth' || notice === 'actionError'" class="form-result" role="alert">{{ t[notice] }}</p><button v-if="user?.is_admin" class="menu-row admin-link" @click="navigate('admin')">{{ t.adminPanel }} →</button><section class="about"><strong>{{ t.about }}</strong><p>{{ t.aboutText }}</p></section></main></div>
-    <nav v-if="view !== 'search'" class="bottom-nav" :aria-label="t.navigation"><button type="button" @click="navigate('home')" :class="{active: view === 'home' || view === 'detail'}" :aria-current="view === 'home' || view === 'detail' ? 'page' : undefined"><span class="nav-icon"><svg aria-hidden="true"><use href="#i-home"/></svg></span><span>{{ t.home }}</span></button><button type="button" @click="navigate('create')" :class="{active: view === 'create'}" :aria-current="view === 'create' ? 'page' : undefined"><span class="nav-create"><svg aria-hidden="true"><use href="#i-plus"/></svg></span><span>{{ t.create }}</span></button><button type="button" @click="navigate('me')" :class="{active: view === 'me' || view === 'auth' || view === 'admin'}" :aria-current="view === 'me' || view === 'auth' || view === 'admin' ? 'page' : undefined"><span class="nav-icon"><svg aria-hidden="true"><use href="#i-user"/></svg></span><span>{{ t.me }}</span></button></nav>
+    <nav v-if="view !== 'search' && view !== 'detail'" class="bottom-nav" :aria-label="t.navigation"><button type="button" @click="navigate('home')" :class="{active: view === 'home' || view === 'detail'}" :aria-current="view === 'home' || view === 'detail' ? 'page' : undefined"><span class="nav-icon"><svg aria-hidden="true"><use href="#i-home"/></svg></span><span>{{ t.home }}</span></button><button type="button" @click="navigate('create')" :class="{active: view === 'create'}" :aria-current="view === 'create' ? 'page' : undefined"><span class="nav-create"><svg aria-hidden="true"><use href="#i-plus"/></svg></span><span>{{ t.create }}</span></button><button type="button" @click="navigate('me')" :class="{active: view === 'me' || view === 'auth' || view === 'admin'}" :aria-current="view === 'me' || view === 'auth' || view === 'admin' ? 'page' : undefined"><span class="nav-icon"><svg aria-hidden="true"><use href="#i-user"/></svg></span><span>{{ t.me }}</span></button></nav>
   </div>
   <Teleport to="body">
+    <dialog id="comment-sheet" ref="commentSheet" class="editor-sheet comment-sheet" aria-modal="true" aria-labelledby="comment-sheet-title" @close="finishCommentSheet" @click="commentSheetBackdrop">
+      <div class="comment-sheet-content">
+        <h2 id="comment-sheet-title" class="visually-hidden">{{ t.commentPlaceholder }}</h2>
+        <form class="community-form comment-sheet-form" @submit.prevent="addComment">
+          <label class="visually-hidden" for="comment-body">{{ t.commentPlaceholder }}</label>
+          <div class="comment-sheet-input"><textarea id="comment-body" ref="commentField" v-model="commentBody" required maxlength="2000" rows="3" :placeholder="t.writeSomething" @input="commentError = ''"></textarea><button type="button" class="comment-sheet-close" :aria-label="t.close" @click="closeCommentSheet"><svg aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+          <p v-if="commentError" class="comment-sheet-error" role="alert">{{ t[commentError] }}</p>
+          <div class="comment-sheet-toolbar"><button type="button" class="comment-emoji-toggle" :aria-label="t.commentEmoji" aria-controls="comment-emoji-list" :aria-expanded="commentEmojiOpen" @mousedown.prevent @click="commentEmojiOpen = !commentEmojiOpen"><PhSmiley :size="24" aria-hidden="true"/></button><button type="submit" class="comment-send" :disabled="actionBusy || !commentBody.trim()">{{ t.sendComment }}</button></div>
+          <div class="comment-emoji-quick" role="group" :aria-label="t.commentEmoji"><button v-for="emoji in commentEmojis.slice(0, 6)" :key="emoji.value" type="button" :aria-label="`${t.insertEmoji}: ${emoji[language]}`" @mousedown.prevent @click="insertCommentEmoji(emoji.value)"><img :src="emojiImage(emoji.value)" alt="" aria-hidden="true"></button></div>
+          <div v-show="commentEmojiOpen" id="comment-emoji-list" class="comment-emoji-list" role="group" :aria-label="t.commentEmoji"><button v-for="emoji in commentEmojis.slice(6)" :key="emoji.value" type="button" :aria-label="`${t.insertEmoji}: ${emoji[language]}`" @mousedown.prevent @click="insertCommentEmoji(emoji.value)"><img :src="emojiImage(emoji.value)" alt="" aria-hidden="true"></button><small class="emoji-attribution"><a href="https://github.com/jdecked/twemoji" target="_blank" rel="noopener noreferrer">Twemoji by Twitter, Inc. and contributors</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a></small></div>
+        </form>
+      </div>
+    </dialog>
     <dialog id="post-actions-sheet" ref="postActionsSheet" class="editor-sheet post-actions-sheet" aria-modal="true" aria-labelledby="post-actions-title" @close="finishPostActions" @click="postActionsBackdrop">
       <div v-if="postActionsItem" class="editor-sheet-content">
         <header class="editor-sheet-header"><h2 id="post-actions-title">{{ t.postActions }}</h2><button type="button" class="sheet-close" :aria-label="t.close" @click="closePostActions"><svg aria-hidden="true"><use href="#i-plus"/></svg></button></header>
@@ -766,8 +940,9 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.r
           <input v-if="postShareManual" id="post-actions-share-url" class="post-share-url" :value="postShareManual" readonly :aria-label="t.shareSelectCopy" @focus="$event.target.select()" @click="$event.target.select()">
         </section>
         <div class="post-share-grid post-actions-grid">
-          <button v-if="!postActionsItem.is_hidden" type="button" @click="selectPostAction('edit')"><span class="post-share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m4 20 4.2-.8L19 8.4a2.1 2.1 0 0 0-3-3L5.2 16.2 4 20ZM14.5 6.9l2.6 2.6"/></svg></span><span>{{ t.editPost }}</span></button>
-          <button type="button" @click="selectPostAction('delete')"><span class="post-share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2m3 0-1 12H7L6 7m4 4v5m4-5v5"/></svg></span><span>{{ t.deletePost }}</span></button>
+          <button v-if="!postActionsItem.is_hidden && user?.id === postActionsItem.author_id" type="button" @click="selectPostAction('edit')"><span class="post-share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m4 20 4.2-.8L19 8.4a2.1 2.1 0 0 0-3-3L5.2 16.2 4 20ZM14.5 6.9l2.6 2.6"/></svg></span><span>{{ t.editPost }}</span></button>
+          <button v-if="user?.id === postActionsItem.author_id" type="button" @click="selectPostAction('delete')"><span class="post-share-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2m3 0-1 12H7L6 7m4 4v5m4-5v5"/></svg></span><span>{{ t.deletePost }}</span></button>
+          <button v-if="view === 'detail' && user?.id !== postActionsItem.author_id" type="button" @click="selectPostAction('report')"><span class="post-share-icon" aria-hidden="true"><PhFlag :size="21"/></span><span>{{ t.report }}</span></button>
         </div>
       </div>
     </dialog>

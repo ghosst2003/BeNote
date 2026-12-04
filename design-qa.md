@@ -1,22 +1,16 @@
-# 发布页设计核对
+# Post detail design QA
 
-- 参考图：`local-data/design-qa-editor/reference.png`，原始尺寸 760 × 756 px。
-- 实现截图：`local-data/design-qa-editor/implementation.jpg`，380 × 378 px。
-- 并排比较：`local-data/design-qa-editor/comparison.jpg`；参考图缩放为 380 × 378 px，与 380 CSS px、设备像素比 1 的实现视图等尺寸比较。
-- 状态：中文、发布页顶部；参考图中已有用户选择的图片，实现截图为空选图状态。该截图采集于增加登录拦截前，编辑器布局用于核对登录后界面。
+- Reference: user-supplied Xiaohongshu detail screenshot.
+- Comparison: reference and implementation using isolated sample data, each at approximately 393 CSS pixels wide.
+- The compact author header, prominent image, post content, comment area and fixed interaction bar follow the reference layout. The existing BeNote green palette, content and available functions are intentional differences. Following, favorites and comment replies are not implemented as placeholder controls.
+- A signed-in sample and a signed-out sample were checked against an isolated in-memory backend. Checks covered the like toggle, comment submission, action menu, login prompts and hiding contact details from visitors. The narrow layout was also checked at 320 pixels. No production data was changed for testing.
+- Production build and the five existing frontend tests passed.
+- Remaining P0/P1/P2 visual issues found in this comparison: none.
 
-## 对照结果
+## Comment composer revision
 
-- 布局与间距：顶部返回、方形照片区域、无边框标题和正文以及留白与参考图的结构一致。初次对照发现图片区域偏大、标题和正文偏低；已将图片区域调整为 66 px，缩小顶部和输入间距，复核后位置协调。
-- 字体：沿用项目系统字体；标题及正文均满足手机输入的字号要求。实现使用更清晰的标题字重，便于区分输入层级。
-- 颜色：按照用户要求沿用既有绿色和白色，而不是复制参考图的灰色。
-- 图片：保留真实图片选择和多图缩略图；参考图中的人物缩略图是用户选择的内容，不作为内置素材。已验证选择和移除本地图片。
-- 文案与控件：参考图有“存草稿”，现有系统无草稿持久化；顶部使用可工作的“发布”按钮。登录后的正文下方保留联系方式和商品选项，是既有功能所需的差异。未登录时只显示居中登录提示与底部导航。
-- 交互：已验证中英文、选项展开收起、未登录发布引导，以及在隔离测试环境中登录成功后返回完整编辑器。未向正式数据库提交测试帖子。
-
-## 剩余事项
-
-- 尚未使用真实账号执行正式发布；当前本机预览的发布请求会影响正式网站。
-- 无待修复的 P0/P1/P2 视觉问题。
+- Compared the user's comment-composer reference with the running isolated preview. The input above the toolbar, right-aligned send button, emoji row and rounded panel follow the requested arrangement; the existing green palette is intentional. The mobile keyboard belongs to the operating system, and unsupported voice, image and mention actions were omitted.
+- At 320 CSS pixels the panel fits the viewport. The emoji picker now uses six fixed columns with vertically scrolling rows and 40 locally served, consistently sized Twemoji graphics. Verified image loading, scrolling, emoji insertion at the cursor and submission using the isolated in-memory backend; confirmed the production comment column uses utf8mb4 with a read-only schema query. No production comments were written.
+- Actual iPhone keyboard behavior still requires device verification.
 
 final result: passed
