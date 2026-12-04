@@ -404,6 +404,17 @@
 .detail-comment strong { color: #8b9b90; font-size: 13px; font-weight: 500; }
 .detail-comment p { margin: 5px 0; color: var(--app-ink); font-size: 14px; line-height: 1.55; }
 .detail-comment small { color: #9aab9e; font-size: 11px; }
+.detail-comment.comment-reply { margin-left: 32px; }
+.detail-comment p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.detail-comment p.comment-deleted { color: #9aab9e; font-size: 13px; }
+.comment-reply-to { color: #587966; }
+.comment-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.detail-comment .comment-meta small { margin: 0; }
+.comment-action { padding: 5px 0; background: transparent; color: #789080; font-size: 12px; line-height: 1.2; }
+.comment-action:disabled { opacity: .6; }
+.detail-comments > .comment-action-notice { margin: 2px 0; padding: 5px 0; color: #7a8d7e; font-size: 12px; text-align: left; }
+.comment-sheet-reply { margin: 0 0 8px; color: #789080; font-size: 13px; line-height: 1.4; }
+.comment-sheet-reply strong { color: #496552; font-weight: 600; }
 .detail-action-bar { position: fixed; z-index: 12; bottom: 0; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; width: min(100%, 480px); min-height: calc(58px + env(safe-area-inset-bottom)); padding: 5px 14px calc(5px + env(safe-area-inset-bottom)); border-top: 1px solid var(--app-line); background: rgba(255,255,255,.97); }
 .detail-comment-prompt { display: flex; align-items: center; flex: 1; min-width: 0; min-height: 44px; gap: 7px; padding: 0 13px; border-radius: 22px; background: #f2f5f1; color: #879a8c; font-size: 13px; text-align: left; }
 .detail-comment-prompt span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

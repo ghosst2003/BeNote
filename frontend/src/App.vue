@@ -46,6 +46,8 @@ Object.assign(messages.zh, { richColorDefault:'颜色', richSizeNormal:'字号' 
 Object.assign(messages.en, { richColorDefault:'Color', richSizeNormal:'Size' })
 Object.assign(messages.zh, { sendComment: '发送', commentEmoji: '常用表情', insertEmoji: '插入表情' })
 Object.assign(messages.en, { sendComment: 'Send', commentEmoji: 'Common emoji', insertEmoji: 'Insert emoji' })
+Object.assign(messages.zh, { replyComment: '回复', deleteComment: '删除', confirmDeleteComment: '确定删除这条评论吗？已有回复会保留。', commentDeleted: '评论已删除', replyingTo: '回复', commentThreadUnavailable: '评论回复和删除功能将在服务器更新后可用。', commentActionError: '操作失败，请稍后重试。' })
+Object.assign(messages.en, { replyComment: 'Reply', deleteComment: 'Delete', confirmDeleteComment: 'Delete this comment? Existing replies will remain.', commentDeleted: 'Comment deleted', replyingTo: 'Replying to', commentThreadUnavailable: 'Comment replies and deletion will be available after the server is updated.', commentActionError: 'Could not complete the action. Please try again.' })
 messages.zh.photoNavigation = '选择图片'
 messages.en.photoNavigation = 'Choose photo'
 messages.zh.editorTitlePlaceholder = '添加标题'
@@ -168,12 +170,39 @@ watch([phone, whatsapp, telegram, includeContacts], ([phoneValue, whatsappValue,
 watch([price, isProduct], ([value, enabled]) => {
   if (['priceRequired', 'invalidPrice'].includes(notice.value) && (!enabled || value.trim())) notice.value = ''
 }, { flush: 'sync' })
-const visibility = ref('public'), privatePostsAvailable = ref(false), postEditAvailable = ref(false), richTextAvailable = ref(false)
+const visibility = ref('public'), privatePostsAvailable = ref(false), postEditAvailable = ref(false), richTextAvailable = ref(false), commentThreadsAvailable = ref(false)
 const sheetKind = ref(null), editorSheet = ref(null), sheetCloseButton = ref(null)
 let sheetTrigger = null, savedSheetOverflow = null
 const postActionsSheet = ref(null), postActionsItem = ref(null), postShareNotice = ref(''), postShareManual = ref('')
 let postActionsTrigger = null, postActionsOverflow = null
 const comments = ref([]), commentsState = ref('loading'), commentBody = ref(''), commentSheet = ref(null), commentSheetOpen = ref(false), commentError = ref(''), reportReason = ref(''), showReport = ref(false), actionBusy = ref(false), languageBusy = ref(false)
+const commentTarget = ref(null), commentActionNotice = ref('')
+const visibleCommentCount = computed(() => comments.value.filter(comment => !comment.is_deleted).length)
+// Flatten threads into a single indented reply level so long conversations stay
+// readable on narrow screens while retaining the actual reply target.
+const commentRows = computed(() => {
+  const all = comments.value, byId = new Map(all.map(comment => [comment.id, comment])), children = new Map(), roots = []
+  for (const comment of all) {
+    if (comment.parent_id != null && byId.has(comment.parent_id) && comment.parent_id !== comment.id) {
+      if (!children.has(comment.parent_id)) children.set(comment.parent_id, [])
+      children.get(comment.parent_id).push(comment)
+    } else roots.push(comment)
+  }
+  const rows = [], seen = new Set()
+  function append(root) {
+    const stack = [{ comment: root, parent: null }]
+    while (stack.length) {
+      const row = stack.pop()
+      if (seen.has(row.comment.id)) continue
+      seen.add(row.comment.id); rows.push(row)
+      const replies = children.get(row.comment.id) || []
+      for (let i = replies.length - 1; i >= 0; i--) stack.push({ comment: replies[i], parent: row.comment })
+    }
+  }
+  roots.forEach(append)
+  all.forEach(comment => { if (!seen.has(comment.id)) append(comment) })
+  return rows
+})
 const commentField = ref(null)
 const commentEmojiOpen = ref(false)
 // Twemoji graphics © Twitter, Inc. and contributors, CC BY 4.0:
@@ -377,8 +406,8 @@ async function loadMoreSearch() {
   } catch (error) { if (request === searchRequest) searchMoreState.value = error.status === 404 ? 'stale' : 'error' }
 }
 async function loadCapabilities() {
-  try { const capabilities = await api('/capabilities'); privatePostsAvailable.value = capabilities.private_posts === true; postEditAvailable.value = capabilities.post_edit === true; richTextAvailable.value = capabilities.rich_text === true }
-  catch { privatePostsAvailable.value = false; postEditAvailable.value = false; richTextAvailable.value = false }
+  try { const capabilities = await api('/capabilities'); privatePostsAvailable.value = capabilities.private_posts === true; postEditAvailable.value = capabilities.post_edit === true; richTextAvailable.value = capabilities.rich_text === true; commentThreadsAvailable.value = capabilities.comment_threads === true }
+  catch { privatePostsAvailable.value = false; postEditAvailable.value = false; richTextAvailable.value = false; commentThreadsAvailable.value = false }
 }
 async function loadPosts() {
   const request = ++feedRequest
@@ -456,7 +485,7 @@ async function openPost(post, push = true) {
   const request = ++detailRequest
   selected.value = post
   detailState.value = 'loading'
-  shareMessage.value = ''; shareLink.value = ''; comments.value = []; commentsState.value = 'loading'; commentBody.value = ''; reportReason.value = ''; showReport.value = false
+  shareMessage.value = ''; shareLink.value = ''; comments.value = []; commentsState.value = 'loading'; commentBody.value = ''; commentTarget.value = null; commentActionNotice.value = ''; reportReason.value = ''; showReport.value = false
   if (push) navigate('detail')
   try {
     const path = post.id ? `/posts/${post.id}` : `/public-posts/${post.public_id}`
@@ -649,9 +678,13 @@ function insertCommentEmoji(emoji) {
     field.setSelectionRange(start + emoji.length, start + emoji.length)
   })
 }
-function startComment(event) {
+function startComment(event, target = null) {
   if (!user.value) { goAuth('detail'); return }
+  if (target && !commentThreadsAvailable.value) { commentActionNotice.value = 'commentThreadUnavailable'; return }
   if (!commentSheet.value || commentSheetOpen.value) return
+  if (commentTarget.value?.id !== target?.id) commentBody.value = ''
+  commentTarget.value = target
+  commentActionNotice.value = ''
   commentSheetTrigger = event.currentTarget
   commentError.value = ''
   commentViewportHeight = window.visualViewport?.height || window.innerHeight
@@ -665,7 +698,13 @@ function startComment(event) {
   updateCommentKeyboard()
   document.getElementById('comment-body')?.focus({ preventScroll: true })
 }
-watch([view, user], ([destination, account]) => { if (commentSheetOpen.value && (destination !== 'detail' || !account)) closeCommentSheet() })
+watch([view, user], ([destination, account], [, previousAccount]) => {
+  if (commentSheetOpen.value && (destination !== 'detail' || !account || (previousAccount && previousAccount.id !== account.id))) closeCommentSheet()
+  if (destination !== 'detail' || !account || (previousAccount && previousAccount.id !== account.id)) {
+    commentTarget.value = null; commentBody.value = ''; commentError.value = ''; commentActionNotice.value = ''
+  }
+  if (destination === 'detail' && previousAccount?.id !== account?.id && selected.value?.id) loadComments(selected.value.id)
+})
 async function toggleLike() {
   if (!requireLogin() || actionBusy.value) return
   actionBusy.value = true; notice.value = ''
@@ -674,14 +713,31 @@ async function toggleLike() {
 }
 async function addComment() {
   if (!requireLogin() || actionBusy.value || !commentBody.value.trim()) return
+  if (commentTarget.value && !commentThreadsAvailable.value) { commentError.value = 'commentThreadUnavailable'; return }
   const postId = selected.value.id
   actionBusy.value = true; commentError.value = ''; notice.value = ''
   try {
-    await api(`/posts/${postId}/comments`, {method:'POST',body:JSON.stringify({body:commentBody.value.trim()})})
-    if (view.value === 'detail' && selected.value?.id === postId) { commentBody.value = ''; closeCommentSheet(); await loadComments(postId) }
+    const payload = { body: commentBody.value.trim() }
+    if (commentTarget.value) payload.parent_id = commentTarget.value.id
+    await api(`/posts/${postId}/comments`, {method:'POST',body:JSON.stringify(payload)})
+    if (view.value === 'detail' && selected.value?.id === postId) { commentBody.value = ''; commentTarget.value = null; closeCommentSheet(); await loadComments(postId) }
   } catch (error) {
     if (error.status === 401) { actionFailure(error); goAuth('detail') }
     else commentError.value = 'actionError'
+  } finally { actionBusy.value = false }
+}
+async function deleteComment(comment) {
+  if (!requireLogin() || actionBusy.value || !comment.is_owner) return
+  if (!commentThreadsAvailable.value) { commentActionNotice.value = 'commentThreadUnavailable'; return }
+  if (!window.confirm(t.value.confirmDeleteComment)) return
+  const postId = selected.value.id
+  actionBusy.value = true; commentActionNotice.value = ''
+  try {
+    await api(`/posts/${postId}/comments/${comment.id}`, {method:'DELETE'})
+    if (view.value === 'detail' && selected.value?.id === postId) await loadComments(postId)
+  } catch (error) {
+    if (error.status === 401) { actionFailure(error); goAuth('detail') }
+    else commentActionNotice.value = 'commentActionError'
   } finally { actionBusy.value = false }
 }
 async function submitReport() {
@@ -836,7 +892,7 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.r
             <p v-if="notice" class="form-result" role="status">{{ t[notice] }}</p>
           </article>
           <section id="post-comments" class="comment-area detail-comments">
-            <h2>{{ t.comments }} <span v-if="commentsState === 'ready'">{{ comments.length }}</span></h2>
+            <h2>{{ t.comments }} <span v-if="commentsState === 'ready'">{{ visibleCommentCount }}</span></h2>
             <div class="comment-compose-row">
               <span class="avatar sage comment-avatar" aria-hidden="true">{{ user ? (user.display_name || '?').slice(0, 1) : 'b' }}</span>
               <button type="button" class="comment-login-prompt" aria-haspopup="dialog" aria-controls="comment-sheet" :aria-expanded="commentSheetOpen" @click="startComment">{{ user ? t.writeSomething : t.replyLogin }}</button>
@@ -844,14 +900,27 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.r
             <p v-if="commentsState === 'loading'">{{ t.loading }}</p>
             <p v-else-if="commentsState === 'error'" role="alert">{{ t.loadError }} <button class="text-button" @click="loadComments()">{{ t.retry }}</button></p>
             <p v-else-if="!comments.length">{{ t.noComments }}</p>
-            <div v-else class="comment-list"><article v-for="comment in comments" :key="comment.id" class="comment detail-comment"><span class="avatar sage comment-avatar" aria-hidden="true">{{ (comment.author_name || '?').slice(0, 1) }}</span><div class="comment-content"><strong>{{ comment.author_name }}</strong><p>{{ comment.body }}</p><small>{{ formatDate(comment.created_at) }}</small></div></article></div>
+            <p v-if="commentActionNotice" class="comment-action-notice" role="status">{{ t[commentActionNotice] }}</p>
+            <div v-if="commentsState === 'ready' && commentRows.length" class="comment-list">
+              <article v-for="row in commentRows" :key="row.comment.id" class="comment detail-comment" :class="{ 'comment-reply': row.parent }">
+                <span class="avatar sage comment-avatar" aria-hidden="true">{{ (row.comment.author_name || '?').slice(0, 1) }}</span>
+                <div class="comment-content">
+                  <template v-if="row.comment.is_deleted"><p class="comment-deleted">{{ t.commentDeleted }}</p></template>
+                  <template v-else>
+                    <strong>{{ row.comment.author_name }}</strong>
+                    <p><span v-if="row.parent && !row.parent.is_deleted" class="comment-reply-to">@{{ row.parent.author_name }} </span>{{ row.comment.body }}</p>
+                    <div class="comment-meta"><small>{{ formatDate(row.comment.created_at) }}</small><button type="button" class="comment-action" :aria-label="`${t.replyComment} ${row.comment.author_name}`" @click="startComment($event, row.comment)">{{ t.replyComment }}</button><button v-if="user && row.comment.is_owner" type="button" class="comment-action" :aria-label="`${t.deleteComment}: ${row.comment.body}`" :disabled="actionBusy" @click="deleteComment(row.comment)">{{ t.deleteComment }}</button></div>
+                  </template>
+                </div>
+              </article>
+            </div>
           </section>
         </template>
       </main>
       <nav v-if="detailState === 'ready'" class="detail-action-bar" :aria-label="t.postActions">
         <button type="button" class="detail-comment-prompt" aria-haspopup="dialog" aria-controls="comment-sheet" :aria-expanded="commentSheetOpen" @click="startComment"><PhPencilSimple :size="19" aria-hidden="true"/><span>{{ t.writeSomething }}</span></button>
         <button type="button" class="detail-action-button" :class="{ 'is-liked': selected.liked }" :disabled="actionBusy" :aria-label="selected.liked ? t.unlike : t.like" :aria-pressed="!!selected.liked" @click="toggleLike"><PhHeart :size="24" :weight="selected.liked ? 'fill' : 'regular'" aria-hidden="true"/><span>{{ selected.like_count || 0 }}</span></button>
-        <button type="button" class="detail-action-button" :aria-label="t.comments" @click="showComments"><PhChatCircle :size="24" aria-hidden="true"/><span>{{ commentsState === 'ready' ? comments.length : '–' }}</span></button>
+        <button type="button" class="detail-action-button" :aria-label="t.comments" @click="showComments"><PhChatCircle :size="24" aria-hidden="true"/><span>{{ commentsState === 'ready' ? visibleCommentCount : '–' }}</span></button>
       </nav>
     </div>
     <div v-else-if="view === 'create'" class="page inner-page editor-page" :class="{ 'editor-page-guest': !authReady || !user }">
@@ -930,8 +999,9 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.r
   <Teleport to="body">
     <dialog id="comment-sheet" ref="commentSheet" class="editor-sheet comment-sheet" aria-modal="true" aria-labelledby="comment-sheet-title" @close="finishCommentSheet" @click="commentSheetBackdrop">
       <div class="comment-sheet-content">
-        <h2 id="comment-sheet-title" class="visually-hidden">{{ t.commentPlaceholder }}</h2>
+        <h2 id="comment-sheet-title" class="visually-hidden">{{ commentTarget ? `${t.replyingTo} ${commentTarget.author_name}` : t.commentPlaceholder }}</h2>
         <form class="community-form comment-sheet-form" @submit.prevent="addComment">
+          <p v-if="commentTarget" class="comment-sheet-reply">{{ t.replyingTo }} <strong>{{ commentTarget.author_name }}</strong></p>
           <label class="visually-hidden" for="comment-body">{{ t.commentPlaceholder }}</label>
           <div class="comment-sheet-input"><textarea id="comment-body" ref="commentField" v-model="commentBody" required maxlength="2000" rows="3" :placeholder="t.writeSomething" @input="commentError = ''"></textarea><button type="button" class="comment-sheet-close" :aria-label="t.close" @click="closeCommentSheet"><svg aria-hidden="true"><use href="#i-plus"/></svg></button></div>
           <p v-if="commentError" class="comment-sheet-error" role="alert">{{ t[commentError] }}</p>

@@ -43,6 +43,8 @@ POST_EDIT_ENABLED = os.getenv('POST_EDIT_ENABLED', 'true').lower() == 'true'
 # Enable writes only after the formats table and every serving process are upgraded.
 RICH_TEXT_ENABLED = os.getenv('RICH_TEXT_ENABLED', 'false').lower() == 'true'
 RICH_TEXT_ENFORCED = os.getenv('RICH_TEXT_ENFORCED', 'false').lower() == 'true'
+# Enable after migration and keep enabled once reply or deletion data exists.
+COMMENT_THREADS_ENFORCED = os.getenv('COMMENT_THREADS_ENFORCED', 'false').lower() == 'true'
 UPLOAD_DIR = Path(os.getenv('UPLOAD_DIR', str(Path(__file__).resolve().parent / 'uploads'))).resolve()
 IMAGE_FORMATS = {'JPEG': ('jpg', 'image/jpeg'), 'PNG': ('png', 'image/png'), 'WEBP': ('webp', 'image/webp')}
 engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args={'check_same_thread': False} if DATABASE_URL.startswith('sqlite') else {})
@@ -137,6 +139,19 @@ class Comment(Base):
     body: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now, nullable=False)
 
+class CommentReply(Base):
+    """The optional parent of a comment; existing comments remain top-level."""
+    __tablename__ = 'comment_replies'
+    __table_args__ = {'mysql_engine': 'InnoDB'}
+    comment_id: Mapped[int] = mapped_column(ForeignKey('comments.id', ondelete='CASCADE'), primary_key=True)
+    parent_id: Mapped[int] = mapped_column(ForeignKey('comments.id'), nullable=False, index=True)
+
+class CommentDeletion(Base):
+    """Keep a tombstone so deleting a parent never deletes another user's replies."""
+    __tablename__ = 'comment_deletions'
+    __table_args__ = {'mysql_engine': 'InnoDB'}
+    comment_id: Mapped[int] = mapped_column(ForeignKey('comments.id', ondelete='CASCADE'), primary_key=True)
+
 class Report(Base):
     __tablename__ = 'reports'
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -165,6 +180,10 @@ class TextInput(BaseModel):
         value = value.strip()
         if not value: raise ValueError('empty')
         return value
+
+class CommentInput(TextInput):
+    model_config = ConfigDict(extra='forbid')
+    parent_id: StrictInt | None = Field(default=None, gt=0)
 
 class ReportInput(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
@@ -659,7 +678,8 @@ def capabilities(db: Session = Depends(db_session)):
     available = privacy_table_available(db)
     rich_available = rich_text_table_available(db)
     return {'private_posts': PRIVATE_POSTS_ENABLED and available, 'post_edit': POST_EDIT_ENABLED and available,
-            'rich_text': bool(RICH_TEXT_ENABLED and rich_available and rich_text_storage_transactional(db))}
+            'rich_text': bool(RICH_TEXT_ENABLED and rich_available and rich_text_storage_transactional(db)),
+            'comment_threads': comment_threads_available(db)}
 
 def public_ids_table_available(db):
     # Schema availability is cached only within this database session. A legacy
@@ -1094,22 +1114,85 @@ def unlike_post(post_id: int, user: User = Depends(require_user), db: Session = 
         db.commit()
     return {'like_count': db.scalar(select(func.count()).select_from(PostLike).where(PostLike.post_id == post_id)), 'liked': False}
 
-def comment_response(comment, name):
-    return {'id': comment.id, 'author_name': name, 'body': comment.body, 'created_at': comment.created_at.isoformat() + 'Z'}
+def comment_threads_available(db):
+    # Local preview can point at an older production schema. Never require a
+    # migration merely to load the existing, top-level comment list.
+    if 'comment_threads_available' not in db.info:
+        tables = {'comments', 'comment_replies', 'comment_deletions'}
+        schema = inspect(db.connection())
+        available = all(schema.has_table(name) for name in tables)
+        if available and db.get_bind().dialect.name != 'sqlite':
+            if db.get_bind().dialect.name not in {'mysql', 'mariadb'}:
+                available = False
+            else:
+                rows = db.execute(text("""SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
+                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN
+                    ('comments', 'comment_replies', 'comment_deletions')""")).all()
+                engines = {name: (engine or '').lower() for name, engine in rows}
+                available = all(engines.get(name) == 'innodb' for name in tables)
+        db.info['comment_threads_available'] = available
+    available = db.info['comment_threads_available']
+    if COMMENT_THREADS_ENFORCED and not available: error(503, 'COMMENT_THREADS_UNAVAILABLE')
+    return available
+
+def comment_response(comment, name, user=None, parent_id=None, deleted=False):
+    return {'id': comment.id, 'author_name': None if deleted else name,
+            'body': '' if deleted else comment.body,
+            'created_at': comment.created_at.isoformat() + 'Z',
+            'parent_id': parent_id, 'is_owner': bool(user and comment.user_id == user.id and not deleted),
+            'is_deleted': deleted}
 
 @app.get('/api/posts/{post_id}/comments')
 def list_comments(post_id: int, user: User | None = Depends(current_user), db: Session = Depends(db_session)):
     visible_post(db, post_id, user)
     rows = db.execute(select(Comment, User.display_name).join(User, Comment.user_id == User.id).where(Comment.post_id == post_id, User.is_disabled == False).order_by(Comment.id)).all()
-    return [comment_response(comment, name) for comment, name in rows]
+    if not comment_threads_available(db):
+        return [comment_response(comment, name, user) for comment, name in rows]
+    parents = dict(db.execute(select(CommentReply.comment_id, CommentReply.parent_id).join(Comment, CommentReply.comment_id == Comment.id).where(Comment.post_id == post_id)).all())
+    deleted = set(db.scalars(select(CommentDeletion.comment_id).join(Comment, CommentDeletion.comment_id == Comment.id).where(Comment.post_id == post_id)).all())
+    # Only retain a deleted comment as a placeholder if a visible descendant
+    # needs it. This keeps both the count and the thread free of empty leaves.
+    visible_ids = {comment.id for comment, _ in rows if comment.id not in deleted}
+    parents_to_keep = set()
+    for comment_id in visible_ids:
+        current = parents.get(comment_id)
+        while current is not None and current not in parents_to_keep:
+            parents_to_keep.add(current)
+            current = parents.get(current)
+    return [comment_response(comment, name, user, parents.get(comment.id), comment.id in deleted)
+            for comment, name in rows if comment.id not in deleted or comment.id in parents_to_keep]
 
 @app.post('/api/posts/{post_id}/comments', status_code=201)
-def create_comment(post_id: int, data: TextInput, user: User = Depends(require_user), db: Session = Depends(db_session)):
+def create_comment(post_id: int, data: CommentInput, user: User = Depends(require_user), db: Session = Depends(db_session)):
     visible_post(db, post_id, user)
+    threads_available = comment_threads_available(db)
+    if data.parent_id is not None:
+        if not threads_available: error(503, 'COMMENT_THREADS_UNAVAILABLE')
+        # Locking the parent serializes replies with deletion on MySQL.
+        parent = db.scalar(select(Comment).join(User, Comment.user_id == User.id).where(
+            Comment.id == data.parent_id, Comment.post_id == post_id, User.is_disabled == False).with_for_update())
+        deletion = db.scalar(select(CommentDeletion).where(CommentDeletion.comment_id == data.parent_id).with_for_update()) if parent else None
+        if not parent or deletion: error(404, 'COMMENT_NOT_FOUND')
     comment = Comment(post_id=post_id, user_id=user.id, body=data.body)
     db.add(comment)
+    if data.parent_id is not None:
+        db.flush()
+        db.add(CommentReply(comment_id=comment.id, parent_id=data.parent_id))
     db.commit()
-    return comment_response(comment, user.display_name)
+    return comment_response(comment, user.display_name, user, data.parent_id)
+
+@app.delete('/api/posts/{post_id}/comments/{comment_id}')
+def delete_own_comment(post_id: int, comment_id: int, user: User = Depends(require_user), db: Session = Depends(db_session)):
+    visible_post(db, post_id, user)
+    if not comment_threads_available(db): error(503, 'COMMENT_THREADS_UNAVAILABLE')
+    comment = db.scalar(select(Comment).where(Comment.id == comment_id, Comment.post_id == post_id).with_for_update())
+    deletion = db.scalar(select(CommentDeletion).where(CommentDeletion.comment_id == comment_id).with_for_update()) if comment else None
+    if not comment or deletion: error(404, 'COMMENT_NOT_FOUND')
+    if comment.user_id != user.id: error(403, 'COMMENT_FORBIDDEN')
+    comment.body = ''
+    db.add(CommentDeletion(comment_id=comment_id))
+    db.commit()
+    return {'deleted': True}
 
 @app.post('/api/posts/{post_id}/reports', status_code=201)
 def create_report(post_id: int, data: ReportInput, user: User = Depends(require_user), db: Session = Depends(db_session)):

@@ -18,7 +18,7 @@ if not os.environ.get('DATABASE_URL'):
     os.environ['DATABASE_URL'] = f'sqlite:///{Path(tempfile.gettempdir()) / f"benote-test-{uuid.uuid4().hex}.db"}'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as app_module
-from app import AdminAction, Base, Comment, EmailToken, LoginSession, Post, PostImage, PostPrivacy, PostPublicId, PostTextFormat, PostLike, Report, SessionLocal, User, app, engine
+from app import AdminAction, Base, Comment, CommentDeletion, CommentReply, EmailToken, LoginSession, Post, PostImage, PostPrivacy, PostPublicId, PostTextFormat, PostLike, Report, SessionLocal, User, app, engine
 
 @pytest.fixture
 def clients(tmp_path, monkeypatch):
@@ -57,6 +57,9 @@ def clients(tmp_path, monkeypatch):
             post_ids = select(Post.id).where(Post.user_id.in_(ids))
             db.execute(delete(AdminAction).where(AdminAction.admin_id.in_(ids)))
             db.execute(delete(Report).where((Report.user_id.in_(ids)) | (Report.post_id.in_(post_ids))))
+            comment_ids = select(Comment.id).where((Comment.user_id.in_(ids)) | (Comment.post_id.in_(post_ids)))
+            db.execute(delete(CommentReply).where((CommentReply.comment_id.in_(comment_ids)) | (CommentReply.parent_id.in_(comment_ids))))
+            db.execute(delete(CommentDeletion).where(CommentDeletion.comment_id.in_(comment_ids)))
             db.execute(delete(Comment).where((Comment.user_id.in_(ids)) | (Comment.post_id.in_(post_ids))))
             db.execute(delete(PostLike).where((PostLike.user_id.in_(ids)) | (PostLike.post_id.in_(post_ids))))
             db.execute(delete(PostImage).where(PostImage.post_id.in_(post_ids)))
@@ -398,7 +401,7 @@ def test_private_post_is_only_accessible_to_its_author(clients, monkeypatch):
         assert client.post('/api/auth/register', json={
             'email': f'{name.lower()}@{suffix}.example', 'password': 'strong-password', 'display_name': name,
         }).status_code == 201
-    assert owner.get('/api/capabilities').json() == {'private_posts': True, 'post_edit': True, 'rich_text': False}
+    assert owner.get('/api/capabilities').json() == {'private_posts': True, 'post_edit': True, 'rich_text': False, 'comment_threads': True}
     result = owner.post('/api/posts/with-images',
                         data={'post': json.dumps({'title': 'Private title', 'body': 'Secret content', 'visibility': 'private'})},
                         files=[('images', ('private.png', make_image(), 'image/png'))],
@@ -504,12 +507,12 @@ def test_private_creation_fails_closed_on_legacy_schema(clients, monkeypatch):
     }).status_code == 201
     class LegacySchema:
         def has_table(self, name):
-            assert name in {'post_privacy', 'post_public_ids', 'post_text_formats'}
+            assert name in {'post_privacy', 'post_public_ids', 'post_text_formats', 'comments', 'comment_replies', 'comment_deletions'}
             return False
     monkeypatch.setattr(app_module, 'inspect', lambda bind: LegacySchema())
     monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', False)
     monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENFORCED', False)
-    assert owner.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False, 'rich_text': False}
+    assert owner.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False, 'rich_text': False, 'comment_threads': False}
     public = owner.post('/api/posts', json={'title': 'Public', 'body': 'Body'})
     assert public.status_code == 201 and public.json()['visibility'] == 'public'
     assert visitor.get(f"/api/posts/{public.json()['id']}").status_code == 200
@@ -541,7 +544,7 @@ with module.SessionLocal() as db:
     db.commit()
 with TestClient(module.app) as client:
     assert client.get('/api/posts').status_code == 200
-    assert client.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False, 'rich_text': False}
+    assert client.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False, 'rich_text': False, 'comment_threads': True}
     assert client.post('/api/auth/login', json={'email': 'legacy@example.test', 'password': 'legacy-test-password'}).status_code == 200
     public = client.post('/api/posts', json={'title': 'Legacy public', 'body': 'Body'})
     assert public.status_code == 201 and public.json()['visibility'] == 'public'
@@ -710,6 +713,89 @@ def test_interactions_moderation_and_language(clients):
     assert owner.delete(f'/api/posts/{pid}').status_code == 204
     assert visitor.get(f'/api/posts/{pid}').status_code == 404
     assert owner.get('/api/me/posts').json() == []
+
+
+def test_comment_reply_and_delete_preserve_other_authors(clients):
+    owner, visitor, suffix = clients
+    assert owner.post('/api/auth/register', json={'email': f'owner@{suffix}.example', 'password': 'strong-password', 'display_name': 'Owner'}).status_code == 201
+    assert visitor.post('/api/auth/register', json={'email': f'visitor@{suffix}.example', 'password': 'strong-password', 'display_name': 'Visitor'}).status_code == 201
+    pid = owner.post('/api/posts', json={'title': 'First', 'body': 'Post body'}).json()['id']
+    other = owner.post('/api/posts', json={'title': 'Second', 'body': 'Post body'}).json()['id']
+    root = owner.post(f'/api/posts/{pid}/comments', json={'body': 'Root comment'}).json()
+    reply = visitor.post(f'/api/posts/{pid}/comments', json={'body': 'A reply', 'parent_id': root['id']}).json()
+    assert root['parent_id'] is None and root['is_owner'] is True
+    assert reply['parent_id'] == root['id'] and reply['is_owner'] is True
+    with TestClient(app) as guest:
+        assert guest.post(f'/api/posts/{pid}/comments', json={'body': 'guest', 'parent_id': root['id']}).status_code == 401
+        assert guest.delete(f"/api/posts/{pid}/comments/{root['id']}").status_code == 401
+    assert visitor.post(f'/api/posts/{other}/comments', json={'body': 'wrong post', 'parent_id': root['id']}).status_code == 404
+    assert visitor.post(f'/api/posts/{pid}/comments', json={'body': 'bad id', 'parent_id': True}).status_code == 422
+    assert visitor.delete(f"/api/posts/{pid}/comments/{root['id']}").status_code == 403
+    assert visitor.delete(f"/api/posts/{other}/comments/{root['id']}").status_code == 404
+    assert owner.delete(f"/api/posts/{pid}/comments/{root['id']}").status_code == 200
+    assert owner.delete(f"/api/posts/{pid}/comments/{root['id']}").status_code == 404
+    assert visitor.post(f'/api/posts/{pid}/comments', json={'body': 'deleted target', 'parent_id': root['id']}).status_code == 404
+    comments = visitor.get(f'/api/posts/{pid}/comments').json()
+    assert len(comments) == 2
+    assert sum(not comment['is_deleted'] for comment in comments) == 1
+    assert comments[0]['is_deleted'] is True and comments[0]['body'] == '' and comments[0]['author_name'] is None
+    assert comments[1]['body'] == 'A reply' and comments[1]['is_owner'] is True
+    with SessionLocal() as db:
+        assert db.get(Comment, root['id']).body == ''
+    assert visitor.delete(f"/api/posts/{pid}/comments/{reply['id']}").status_code == 200
+    assert visitor.get(f'/api/posts/{pid}/comments').json() == []
+
+
+def test_comments_private_posts_and_disabled_parent(clients, monkeypatch):
+    owner, visitor, suffix = clients
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', True)
+    owner.post('/api/auth/register', json={'email': f'owner@{suffix}.example', 'password': 'strong-password', 'display_name': 'Owner'})
+    visitor.post('/api/auth/register', json={'email': f'visitor@{suffix}.example', 'password': 'strong-password', 'display_name': 'Visitor'})
+    private = owner.post('/api/posts', json={'title': 'Private', 'body': 'secret', 'visibility': 'private'}).json()['id']
+    private_comment = owner.post(f'/api/posts/{private}/comments', json={'body': 'private'}).json()['id']
+    assert visitor.post(f'/api/posts/{private}/comments', json={'body': 'no', 'parent_id': private_comment}).status_code == 404
+    assert visitor.delete(f'/api/posts/{private}/comments/{private_comment}').status_code == 404
+    public = owner.post('/api/posts', json={'title': 'Public', 'body': 'body'}).json()['id']
+    root = visitor.post(f'/api/posts/{public}/comments', json={'body': 'parent'}).json()['id']
+    child = owner.post(f'/api/posts/{public}/comments', json={'body': 'child', 'parent_id': root}).json()['id']
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.email == f'visitor@{suffix}.example'))
+        user.is_disabled = True
+        db.commit()
+    comments = owner.get(f'/api/posts/{public}/comments').json()
+    assert [comment['id'] for comment in comments] == [child]
+    assert comments[0]['parent_id'] == root
+    assert owner.post(f'/api/posts/{public}/comments', json={'body': 'no', 'parent_id': root}).status_code == 404
+
+
+def test_comment_missing_tables_compatibility_and_enforcement(clients, monkeypatch, tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    engine_old = create_engine(f'sqlite:///{tmp_path / "old-comments.db"}')
+    Base.metadata.create_all(engine_old)
+    CommentReply.__table__.drop(engine_old)
+    CommentDeletion.__table__.drop(engine_old)
+    with Session(engine_old) as db:
+        assert app_module.comment_threads_available(db) is False
+    monkeypatch.setattr(app_module, 'COMMENT_THREADS_ENFORCED', True)
+    with Session(engine_old) as db:
+        with pytest.raises(app_module.HTTPException) as exc:
+            app_module.comment_threads_available(db)
+        assert exc.value.status_code == 503
+    engine_old.dispose()
+    monkeypatch.setattr(app_module, 'COMMENT_THREADS_ENFORCED', False)
+    owner, _, suffix = clients
+    owner.post('/api/auth/register', json={'email': f'owner@{suffix}.example', 'password': 'strong-password', 'display_name': 'Owner'})
+    pid = owner.post('/api/posts', json={'title': 'Post', 'body': 'body'}).json()['id']
+    monkeypatch.setattr(app_module, 'comment_threads_available', lambda db: False)
+    root = owner.post(f'/api/posts/{pid}/comments', json={'body': 'ordinary'}).json()
+    assert owner.get(f'/api/posts/{pid}/comments').json()[0]['is_owner'] is True
+    assert owner.post(f'/api/posts/{pid}/comments', json={'body': 'reply', 'parent_id': root['id']}).status_code == 503
+    assert owner.delete(f"/api/posts/{pid}/comments/{root['id']}").status_code == 503
+    def unavailable(db):
+        app_module.error(503, 'COMMENT_THREADS_UNAVAILABLE')
+    monkeypatch.setattr(app_module, 'comment_threads_available', unavailable)
+    assert owner.post(f'/api/posts/{pid}/comments', json={'body': 'ordinary'}).status_code == 503
 
 
 def test_upgrade_existing_schema_twice_preserves_data(tmp_path):
