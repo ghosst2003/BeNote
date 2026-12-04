@@ -3,6 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import AdminPanel from './AdminPanel.vue'
 import PasswordInput from './PasswordInput.vue'
 import EditPost from './EditPost.vue'
+import RichTextEditor from './lazyRichEditor.js'
+import { richSegments, trimmedRichValue } from './richText.js'
 import PhotoGallery from './PhotoGallery.vue'
 import { postShareUrl, socialShareLinks } from './share.js'
 import { phoneLink, whatsappLink, telegramLink } from './contactLinks.js'
@@ -36,6 +38,12 @@ Object.assign(messages.zh, { callPhone: '拨打电话', openWhatsApp: '打开 Wh
 Object.assign(messages.en, { callPhone: 'Call phone number', openWhatsApp: 'Open WhatsApp chat', openTelegram: 'Open Telegram chat', phoneLinkHint: 'Copy the number to call it.', whatsappLinkHint: 'Use a number with its international prefix (such as +44) to open a chat.', telegramLinkHint: 'Use a number with its international prefix or a Telegram username.' })
 Object.assign(messages.zh, { writeSomething: '说点什么…', commentCount: '条评论', morePostActions: '更多帖子操作', replyLogin: '登录后发表评论' })
 Object.assign(messages.en, { writeSomething: 'Write a comment…', commentCount: 'comments', morePostActions: 'More post options', replyLogin: 'Log in to comment' })
+Object.assign(messages.zh, { richFormatting:'文字格式', richColor:'文字颜色', richColorDefault:'默认颜色', richRed:'红色', richOrange:'橙色', richGreen:'绿色', richBlue:'蓝色', richPurple:'紫色', richSize:'文字大小', richSizeNormal:'标准大小', richSizeSmall:'小', richSizeLarge:'大', richHelp:'选中文字后设置颜色或大小。', richSelectText:'请先选中要设置的文字。', richUnavailable:'当前只能预览文字格式，服务器更新后才能保存带格式的内容。', richLimit:'正文最多 10000 个字符，格式片段最多 256 段。', richLoadError:'文字编辑器加载失败，请检查网络后重新打开发布页。' })
+Object.assign(messages.en, { richFormatting:'Text formatting', richColor:'Text color', richColorDefault:'Default color', richRed:'Red', richOrange:'Orange', richGreen:'Green', richBlue:'Blue', richPurple:'Purple', richSize:'Text size', richSizeNormal:'Normal size', richSizeSmall:'Small', richSizeLarge:'Large', richHelp:'Select text to change its color or size.', richSelectText:'Select the text you want to format first.', richUnavailable:'Formatting is available to preview; saving formatted text requires a server update.', richLimit:'Use up to 10,000 characters and 256 formatted sections.', richLoadError:'The editor could not load. Check your connection and reopen this page.' })
+Object.assign(messages.zh, { richBold:'粗体', richItalic:'斜体', richHelp:'选中文字后设置颜色、大小、粗体或斜体。' })
+Object.assign(messages.en, { richBold:'Bold', richItalic:'Italic', richHelp:'Select text to change its color, size, bold or italic style.' })
+Object.assign(messages.zh, { richColorDefault:'颜色', richSizeNormal:'字号' })
+Object.assign(messages.en, { richColorDefault:'Color', richSizeNormal:'Size' })
 Object.assign(messages.zh, { sendComment: '发送', commentEmoji: '常用表情', insertEmoji: '插入表情' })
 Object.assign(messages.en, { sendComment: 'Send', commentEmoji: 'Common emoji', insertEmoji: 'Insert emoji' })
 messages.zh.photoNavigation = '选择图片'
@@ -151,7 +159,7 @@ const authMode = ref(initialAction || 'login'), returnView = ref('me'), email = 
 const authFormVersion = ref(0)
 const actionToken = ref(initialVerifyToken || initialResetToken || '')
 if (initialAction && !actionToken.value) notice.value = 'invalidToken'
-const title = ref(''), body = ref(''), photos = ref([])
+const title = ref(''), body = ref(''), bodyFormat = ref([]), photos = ref([])
 const phone = ref(''), whatsapp = ref(''), telegram = ref('')
 const includeContacts = ref(false), isProduct = ref(false), price = ref(''), currency = ref('CNY')
 watch([phone, whatsapp, telegram, includeContacts], ([phoneValue, whatsappValue, telegramValue, enabled]) => {
@@ -160,7 +168,7 @@ watch([phone, whatsapp, telegram, includeContacts], ([phoneValue, whatsappValue,
 watch([price, isProduct], ([value, enabled]) => {
   if (['priceRequired', 'invalidPrice'].includes(notice.value) && (!enabled || value.trim())) notice.value = ''
 }, { flush: 'sync' })
-const visibility = ref('public'), privatePostsAvailable = ref(false), postEditAvailable = ref(false)
+const visibility = ref('public'), privatePostsAvailable = ref(false), postEditAvailable = ref(false), richTextAvailable = ref(false)
 const sheetKind = ref(null), editorSheet = ref(null), sheetCloseButton = ref(null)
 let sheetTrigger = null, savedSheetOverflow = null
 const postActionsSheet = ref(null), postActionsItem = ref(null), postShareNotice = ref(''), postShareManual = ref('')
@@ -197,7 +205,7 @@ const commentEmojis = [
   { value: '🎁', zh: '礼物', en: 'gift' }, { value: '🎂', zh: '蛋糕', en: 'cake' },
   { value: '☕', zh: '咖啡', en: 'coffee' }, { value: '🌈', zh: '彩虹', en: 'rainbow' },
 ]
-let commentSheetTrigger = null, commentSheetOverflow = null
+let commentSheetTrigger = null, commentSheetOverflow = null, commentViewportHeight = 0
 let commentRequest = 0
 const base = import.meta.env.BASE_URL
 function imageUrl(url) { return url?.startsWith('/api/') ? `${base}${url.slice(1)}` : url }
@@ -369,8 +377,8 @@ async function loadMoreSearch() {
   } catch (error) { if (request === searchRequest) searchMoreState.value = error.status === 404 ? 'stale' : 'error' }
 }
 async function loadCapabilities() {
-  try { const capabilities = await api('/capabilities'); privatePostsAvailable.value = capabilities.private_posts === true; postEditAvailable.value = capabilities.post_edit === true }
-  catch { privatePostsAvailable.value = false; postEditAvailable.value = false }
+  try { const capabilities = await api('/capabilities'); privatePostsAvailable.value = capabilities.private_posts === true; postEditAvailable.value = capabilities.post_edit === true; richTextAvailable.value = capabilities.rich_text === true }
+  catch { privatePostsAvailable.value = false; postEditAvailable.value = false; richTextAvailable.value = false }
 }
 async function loadPosts() {
   const request = ++feedRequest
@@ -597,12 +605,18 @@ function updateCommentKeyboard() {
   const viewport = window.visualViewport
   if (!viewport || !commentSheet.value) return
   const offset = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
+  const viewportShrink = Math.max(0, commentViewportHeight - viewport.height)
   commentSheet.value.style.setProperty('--comment-keyboard-offset', `${offset}px`)
+  if (offset > 80 || viewportShrink > 80) commentSheet.value.style.setProperty('--comment-safe-bottom', '0px')
+  else commentSheet.value.style.removeProperty('--comment-safe-bottom')
 }
 function finishCommentSheet() {
+  window.removeEventListener('resize', updateCommentKeyboard)
   window.visualViewport?.removeEventListener('resize', updateCommentKeyboard)
   window.visualViewport?.removeEventListener('scroll', updateCommentKeyboard)
   commentSheet.value?.style.removeProperty('--comment-keyboard-offset')
+  commentSheet.value?.style.removeProperty('--comment-safe-bottom')
+  commentViewportHeight = 0
   if (commentSheetOverflow) {
     document.documentElement.style.overflow = commentSheetOverflow.html
     document.body.style.overflow = commentSheetOverflow.body
@@ -640,10 +654,12 @@ function startComment(event) {
   if (!commentSheet.value || commentSheetOpen.value) return
   commentSheetTrigger = event.currentTarget
   commentError.value = ''
+  commentViewportHeight = window.visualViewport?.height || window.innerHeight
   commentSheetOverflow = { html: document.documentElement.style.overflow, body: document.body.style.overflow }
   document.documentElement.style.overflow = document.body.style.overflow = 'hidden'
   commentSheetOpen.value = true
   commentSheet.value.showModal()
+  window.addEventListener('resize', updateCommentKeyboard)
   window.visualViewport?.addEventListener('resize', updateCommentKeyboard)
   window.visualViewport?.addEventListener('scroll', updateCommentKeyboard)
   updateCommentKeyboard()
@@ -706,7 +722,10 @@ function removePhoto(index) {
 async function publish() {
   notice.value = ''
   if (!user.value) { goAuth('create'); return }
-  if (!title.value.trim() || !body.value.trim()) { notice.value = 'publishMissing'; return }
+  const formatted = trimmedRichValue(body.value, bodyFormat.value)
+  if (!title.value.trim() || !formatted.body) { notice.value = 'publishMissing'; return }
+  if (Array.from(formatted.body).length > 10000 || formatted.format.length > 256) { notice.value = 'richLimit'; return }
+  if (formatted.format.length && !richTextAvailable.value) { notice.value = 'richUnavailable'; return }
   if (includeContacts.value && ![phone.value, whatsapp.value, telegram.value].some(value => value.trim())) { notice.value = 'contactRequired'; document.getElementById('phone')?.focus(); return }
   if (visibility.value === 'private' && !privatePostsAvailable.value) { notice.value = 'privateUnavailable'; return }
   if (isProduct.value && !price.value.trim()) { notice.value = 'priceRequired'; document.getElementById('post-price')?.focus(); return }
@@ -714,14 +733,15 @@ async function publish() {
   busy.value = true
   try {
     const data = new FormData()
-    const payload = { title: title.value.trim(), body: body.value.trim(), kind: isProduct.value ? 'secondhand' : 'post', price: isProduct.value ? price.value.trim() : null, currency: isProduct.value ? currency.value : null, phone: includeContacts.value ? phone.value.trim() || null : null, whatsapp: includeContacts.value ? whatsapp.value.trim() || null : null, telegram: includeContacts.value ? telegram.value.trim() || null : null }
+    const payload = { title: title.value.trim(), body: formatted.body, kind: isProduct.value ? 'secondhand' : 'post', price: isProduct.value ? price.value.trim() : null, currency: isProduct.value ? currency.value : null, phone: includeContacts.value ? phone.value.trim() || null : null, whatsapp: includeContacts.value ? whatsapp.value.trim() || null : null, telegram: includeContacts.value ? telegram.value.trim() || null : null }
+    if (formatted.format.length) payload.body_format = formatted.format
     if (visibility.value === 'private') payload.visibility = 'private'
     data.append('post', JSON.stringify(payload))
     photos.value.forEach(photo => data.append('images', photo.file))
     const headers = { 'X-Requested-With': 'XMLHttpRequest' }
     if (includeContacts.value) headers['X-Benote-Contacts-Enabled'] = '1'
     const created = await api('/posts/with-images', { method: 'POST', headers, body: data })
-    title.value = ''; body.value = ''; phone.value = ''; whatsapp.value = ''; telegram.value = ''; includeContacts.value = false; isProduct.value = false; price.value = ''; currency.value = 'CNY'; visibility.value = 'public'; clearPhotos()
+    title.value = ''; body.value = ''; bodyFormat.value = []; phone.value = ''; whatsapp.value = ''; telegram.value = ''; includeContacts.value = false; isProduct.value = false; price.value = ''; currency.value = 'CNY'; visibility.value = 'public'; clearPhotos()
     await loadPosts(); await openPost(created)
   } catch (error) {
     if (error.status === 401) { user.value = null; notice.value = 'errorAuth' }
@@ -779,7 +799,7 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.r
         </template>
       </main>
     </div>
-    <EditPost v-else-if="view === 'edit' && selected?.id" :post-id="selected.id" :api="api" :image-url="imageUrl" :t="t" :can-save="postEditAvailable" :private-posts-available="privatePostsAvailable" @cancel="historyBack" @saved="editSaved" @auth-error="user = null"/>
+    <EditPost v-else-if="view === 'edit' && selected?.id" :post-id="selected.id" :api="api" :image-url="imageUrl" :t="t" :can-save="postEditAvailable" :rich-text-available="richTextAvailable" :private-posts-available="privatePostsAvailable" @cancel="historyBack" @saved="editSaved" @auth-error="user = null"/>
     <div v-else-if="view === 'detail'" class="page detail-page">
       <header class="sub-header">
         <button class="icon-button" @click="historyBack" :aria-label="t.back"><svg aria-hidden="true"><use href="#i-arrow"/></svg></button>
@@ -799,7 +819,7 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.r
             <div v-if="shareLink" class="share-manual"><label for="share-url">{{ t.shareManual }}</label><input id="share-url" :value="shareLink" readonly @focus="$event.target.select()" @click="$event.target.select()"></div>
             <h1>{{ selected.title }}</h1>
             <span v-if="selected.visibility === 'private'" class="private-indicator">{{ t.privateVisibility }}</span>
-            <p class="post-body">{{ selected.body }}</p>
+            <p class="post-body"><span v-for="(segment, index) in richSegments(selected.body, selected.body_format)" :key="index" :class="[segment.color && `rich-color-${segment.color}`, segment.size && `rich-size-${segment.size}`, segment.bold && 'rich-bold', segment.italic && 'rich-italic']">{{ segment.text }}</span></p>
             <p v-if="selected.price != null" class="detail-price">{{ formatPrice(selected) }}</p>
             <span class="post-date">{{ formatDate(selected.created_at) }}</span>
             <section v-if="selected.has_contacts" class="contact-card">
@@ -857,8 +877,7 @@ onUnmounted(() => { window.removeEventListener('popstate', handleBack); window.r
           <section class="editor-writing">
             <label class="visually-hidden" for="post-title">{{ t.titleLabel }}</label>
             <input id="post-title" v-model="title" :placeholder="t.editorTitlePlaceholder" maxlength="80" required>
-            <label class="visually-hidden" for="post-content">{{ t.contentLabel }}</label>
-            <textarea id="post-content" v-model="body" :placeholder="t.editorBodyPlaceholder" rows="7" maxlength="10000" required></textarea>
+            <RichTextEditor v-model="body" v-model:body-format="bodyFormat" input-id="post-content" :t="t" />
           </section>
           <section v-if="includeContacts" id="contact-fields" class="component-details">
             <div class="component-heading"><h2>{{ t.contact }}</h2><button type="button" class="component-remove" :aria-label="`${t.removeComponent} ${t.contact}`" @click="includeContacts = false">{{ t.removeComponent }}</button></div>

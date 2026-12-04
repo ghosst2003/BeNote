@@ -18,7 +18,7 @@ if not os.environ.get('DATABASE_URL'):
     os.environ['DATABASE_URL'] = f'sqlite:///{Path(tempfile.gettempdir()) / f"benote-test-{uuid.uuid4().hex}.db"}'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as app_module
-from app import AdminAction, Base, Comment, EmailToken, LoginSession, Post, PostImage, PostPrivacy, PostPublicId, PostLike, Report, SessionLocal, User, app, engine
+from app import AdminAction, Base, Comment, EmailToken, LoginSession, Post, PostImage, PostPrivacy, PostPublicId, PostTextFormat, PostLike, Report, SessionLocal, User, app, engine
 
 @pytest.fixture
 def clients(tmp_path, monkeypatch):
@@ -62,6 +62,7 @@ def clients(tmp_path, monkeypatch):
             db.execute(delete(PostImage).where(PostImage.post_id.in_(post_ids)))
             db.execute(delete(PostPublicId).where(PostPublicId.post_id.in_(post_ids)))
             db.execute(delete(PostPrivacy).where(PostPrivacy.post_id.in_(post_ids)))
+            db.execute(delete(PostTextFormat).where(PostTextFormat.post_id.in_(post_ids)))
             db.execute(delete(Post).where(Post.user_id.in_(ids)))
             db.execute(delete(User).where(User.id.in_(ids)))
             db.commit()
@@ -397,7 +398,7 @@ def test_private_post_is_only_accessible_to_its_author(clients, monkeypatch):
         assert client.post('/api/auth/register', json={
             'email': f'{name.lower()}@{suffix}.example', 'password': 'strong-password', 'display_name': name,
         }).status_code == 201
-    assert owner.get('/api/capabilities').json() == {'private_posts': True, 'post_edit': True}
+    assert owner.get('/api/capabilities').json() == {'private_posts': True, 'post_edit': True, 'rich_text': False}
     result = owner.post('/api/posts/with-images',
                         data={'post': json.dumps({'title': 'Private title', 'body': 'Secret content', 'visibility': 'private'})},
                         files=[('images', ('private.png', make_image(), 'image/png'))],
@@ -503,12 +504,12 @@ def test_private_creation_fails_closed_on_legacy_schema(clients, monkeypatch):
     }).status_code == 201
     class LegacySchema:
         def has_table(self, name):
-            assert name in {'post_privacy', 'post_public_ids'}
+            assert name in {'post_privacy', 'post_public_ids', 'post_text_formats'}
             return False
     monkeypatch.setattr(app_module, 'inspect', lambda bind: LegacySchema())
     monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', False)
     monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENFORCED', False)
-    assert owner.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False}
+    assert owner.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False, 'rich_text': False}
     public = owner.post('/api/posts', json={'title': 'Public', 'body': 'Body'})
     assert public.status_code == 201 and public.json()['visibility'] == 'public'
     assert visitor.get(f"/api/posts/{public.json()['id']}").status_code == 200
@@ -540,7 +541,7 @@ with module.SessionLocal() as db:
     db.commit()
 with TestClient(module.app) as client:
     assert client.get('/api/posts').status_code == 200
-    assert client.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False}
+    assert client.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False, 'rich_text': False}
     assert client.post('/api/auth/login', json={'email': 'legacy@example.test', 'password': 'legacy-test-password'}).status_code == 200
     public = client.post('/api/posts', json={'title': 'Legacy public', 'body': 'Body'})
     assert public.status_code == 201 and public.json()['visibility'] == 'public'
@@ -1022,3 +1023,212 @@ def test_list_loads_public_ids_in_a_single_batch(clients):
         event.remove(engine, 'before_cursor_execute', count_public_id_query)
     assert len(posts) == 3 and all(post['public_id'] for post in posts)
     assert len(queries) == 1
+
+
+def test_rich_text_create_search_edit_and_legacy_safety(clients, monkeypatch):
+    owner, visitor, suffix = clients
+    _register_edit_user(owner, 'rich-owner', suffix)
+    _register_edit_user(visitor, 'rich-visitor', suffix)
+    monkeypatch.setattr(app_module, 'RICH_TEXT_ENABLED', True)
+    assert owner.get('/api/capabilities').json()['rich_text'] is True
+    body = '你好🚲 bikes\nSecond line'
+    formats = [{'start': 1, 'end': 3, 'color': 'red'},
+               {'start': 4, 'end': 9, 'size': 'large'}]
+    payload = {'title': 'Rich', 'body': body, 'body_format': formats}
+    created = owner.post('/api/posts/with-images', data={'post': json.dumps(payload)},
+                         headers={'X-Requested-With': 'XMLHttpRequest'})
+    assert created.status_code == 201, created.text
+    post = created.json()
+    assert post['body'] == body and post['body_format'] == formats
+    post_id = post['id']
+    assert visitor.get(f'/api/posts/{post_id}').json()['body_format'] == formats
+    results = visitor.get('/api/posts', params={'q': '🚲 bikes'}).json()
+    assert [item['id'] for item in results] == [post_id]
+    assert visitor.get(f'/api/posts/{post_id}/edit').status_code == 404
+
+    snapshot = owner.get(f'/api/posts/{post_id}/edit').json()
+    blocked = _edit_request(owner, post_id, snapshot['revision'], {'title': 'Rich', 'body': 'Different'})
+    assert blocked.status_code == 409 and blocked.json()['detail']['code'] == 'RICH_TEXT_FIELD_REQUIRED'
+    assert owner.get(f'/api/posts/{post_id}').json()['body_format'] == formats
+    legacy = _edit_request(owner, post_id, snapshot['revision'], {'title': 'Renamed', 'body': body})
+    assert legacy.status_code == 200 and legacy.json()['body_format'] == formats
+
+    snapshot = owner.get(f'/api/posts/{post_id}/edit').json()
+    changed = {'title': 'Updated', 'body': 'New 🚲 text',
+               'body_format': [{'start': 4, 'end': 5, 'color': 'blue', 'size': 'small'}]}
+    result = _edit_request(owner, post_id, snapshot['revision'], changed)
+    assert result.status_code == 200 and result.json()['body_format'] == changed['body_format']
+    assert _edit_request(owner, post_id, snapshot['revision'], changed).status_code == 409
+    snapshot = owner.get(f'/api/posts/{post_id}/edit').json()
+    cleared = _edit_request(owner, post_id, snapshot['revision'], {**changed, 'body_format': []})
+    assert cleared.status_code == 200 and cleared.json()['body_format'] == []
+
+
+@pytest.mark.parametrize('bad_format', [
+    [{'start': 0, 'end': 8, 'color': 'red'}],
+    [{'start': -1, 'end': 1, 'color': 'red'}],
+    [{'start': 0, 'end': 2, 'color': 'red'}, {'start': 1, 'end': 3, 'size': 'small'}],
+    [{'start': True, 'end': 1, 'color': 'red'}],
+    [{'start': 0, 'end': 1, 'color': 'red;display:none'}],
+    [{'start': 0, 'end': 1, 'size': '999px'}],
+    [{'start': 0, 'end': 1}],
+    [{'start': 0, 'end': 1, 'color': 'red', 'html': '<script>'}],
+])
+def test_rich_text_rejects_unsafe_or_invalid_ranges(clients, monkeypatch, bad_format):
+    owner, _, suffix = clients
+    _register_edit_user(owner, 'invalid-rich', suffix)
+    monkeypatch.setattr(app_module, 'RICH_TEXT_ENABLED', True)
+    response = owner.post('/api/posts', json={'title': 'test', 'body': 'A🚲B', 'body_format': bad_format})
+    assert response.status_code == 422
+    assert owner.get('/api/me/posts').json() == []
+
+
+def test_rich_text_rejects_ambiguous_whitespace_and_accepts_unicode_codepoints(clients, monkeypatch):
+    owner, _, suffix = clients
+    _register_edit_user(owner, 'unicode-rich', suffix)
+    monkeypatch.setattr(app_module, 'RICH_TEXT_ENABLED', True)
+    fmt = [{'start': 1, 'end': 2, 'color': 'green'}]
+    assert owner.post('/api/posts', json={'title': 'x', 'body': ' A🚲B ', 'body_format': fmt}).status_code == 422
+    response = owner.post('/api/posts', json={'title': 'x', 'body': 'A🚲B', 'body_format': fmt})
+    assert response.status_code == 201 and response.json()['body_format'] == fmt
+
+
+def test_bold_italic_round_trip_and_format_revision(clients, monkeypatch):
+    owner, visitor, suffix = clients
+    _register_edit_user(owner, 'styled-owner', suffix)
+    _register_edit_user(visitor, 'styled-visitor', suffix)
+    monkeypatch.setattr(app_module, 'RICH_TEXT_ENABLED', True)
+    body = 'A🚲B\n语文'
+    formats = [{'start': 1, 'end': 3, 'bold': True, 'italic': True},
+               {'start': 4, 'end': 6, 'italic': True, 'color': 'blue', 'size': 'small'}]
+    payload = {'title': 'Styles', 'body': body, 'body_format': formats}
+    response = owner.post('/api/posts/with-images', data={'post': json.dumps(payload)},
+                          headers={'X-Requested-With': 'XMLHttpRequest'})
+    assert response.status_code == 201, response.text
+    post_id = response.json()['id']
+    assert response.json()['body_format'] == formats
+    assert visitor.get(f'/api/posts/{post_id}').json()['body_format'] == formats
+    assert any(item['id'] == post_id for item in visitor.get('/api/posts', params={'q': '🚲B'}).json())
+    snapshot = owner.get(f'/api/posts/{post_id}/edit').json()
+    # A cached color/size-only editor could silently omit bold/italic; it must
+    # not replace those marks unless it explicitly supports the new version.
+    old_formats = [{'start': 4, 'end': 6, 'color': 'blue', 'size': 'small'}]
+    old_client = _edit_request(owner, post_id, snapshot['revision'], {**payload, 'body_format': old_formats})
+    assert old_client.status_code == 409 and old_client.json()['detail']['code'] == 'RICH_TEXT_VERSION_REQUIRED'
+    wrong_version = _edit_request(owner, post_id, snapshot['revision'], {**payload, 'body_format': []},
+                                  headers={'X-Benote-Text-Format-Version': '1'})
+    assert wrong_version.status_code == 409 and wrong_version.json()['detail']['code'] == 'RICH_TEXT_VERSION_REQUIRED'
+    assert visitor.get(f'/api/posts/{post_id}').json()['body_format'] == formats
+    legacy = _edit_request(owner, post_id, snapshot['revision'], {'title': 'Renamed', 'body': body})
+    assert legacy.status_code == 200 and legacy.json()['body_format'] == formats
+    snapshot = owner.get(f'/api/posts/{post_id}/edit').json()
+    new_formats = [{'start': 1, 'end': 3, 'bold': True}]
+    saved = _edit_request(owner, post_id, snapshot['revision'], {**payload, 'body_format': new_formats},
+                          headers={'X-Benote-Text-Format-Version': '2'})
+    assert saved.status_code == 200 and saved.json()['body_format'] == new_formats
+    stale = _edit_request(owner, post_id, snapshot['revision'], payload,
+                          headers={'X-Benote-Text-Format-Version': '2'})
+    assert stale.status_code == 409 and stale.json()['detail']['code'] == 'EDIT_CONFLICT'
+    assert visitor.get(f'/api/posts/{post_id}').json()['body_format'] == new_formats
+
+
+@pytest.mark.parametrize('field', ['bold', 'italic'])
+@pytest.mark.parametrize('value', [False, None, 0, 1, 'true', [], {}])
+def test_boolean_format_flags_only_accept_true_or_omission(field, value):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        app_module.CreatePost.model_validate({'title': 'test', 'body': 'A🚲B',
+            'body_format': [{'start': 1, 'end': 2, 'color': 'red', field: value}]})
+
+
+def test_plain_post_revision_remains_compatible_with_old_backend(clients):
+    import hashlib
+    owner, _, suffix = clients
+    _register_edit_user(owner, 'plain-revision', suffix)
+    post_id = owner.post('/api/posts', json={'title': 'Legacy', 'body': 'Original'}).json()['id']
+    with SessionLocal() as db:
+        post = db.get(Post, post_id)
+        legacy = {'title': post.title, 'body': post.body, 'kind': post.kind,
+                  'price': str(post.price) if post.price is not None else None,
+                  'currency': post.currency, 'phone': post.phone, 'whatsapp': post.whatsapp,
+                  'telegram': post.telegram, 'private': False,
+                  'images': [image.id for image in post.images]}
+        digest = hashlib.sha256(json.dumps(legacy, ensure_ascii=False, sort_keys=True,
+                                            separators=(',', ':')).encode('utf-8')).hexdigest()
+    assert owner.get(f'/api/posts/{post_id}/edit').json()['revision'] == digest
+
+
+def test_format_only_concurrent_edit_invalidates_revision(clients, monkeypatch):
+    owner, _, suffix = clients
+    _register_edit_user(owner, 'format-revision', suffix)
+    monkeypatch.setattr(app_module, 'RICH_TEXT_ENABLED', True)
+    payload = {'title': 'Rich', 'body': 'Same text',
+               'body_format': [{'start': 0, 'end': 4, 'color': 'red'}]}
+    post_id = owner.post('/api/posts', json=payload).json()['id']
+    revision = owner.get(f'/api/posts/{post_id}/edit').json()['revision']
+    with SessionLocal() as db:
+        db.get(PostTextFormat, post_id).ranges_json = json.dumps([{'start': 0, 'end': 4, 'color': 'blue'}])
+        db.commit()
+    stale = _edit_request(owner, post_id, revision, payload)
+    assert stale.status_code == 409 and stale.json()['detail']['code'] == 'EDIT_CONFLICT'
+    assert owner.get(f'/api/posts/{post_id}').json()['body_format'][0]['color'] == 'blue'
+
+
+def test_missing_format_table_falls_back_only_before_enforcement(clients, monkeypatch):
+    owner, visitor, suffix = clients
+    _register_edit_user(owner, 'legacy-rich', suffix)
+    post = owner.post('/api/posts', json={'title': 'Legacy', 'body': 'Plain text'}).json()
+    real_inspect = app_module.inspect
+    class OldSchema:
+        def __init__(self, bind): self.inspector = real_inspect(bind)
+        def has_table(self, table): return False if table == 'post_text_formats' else self.inspector.has_table(table)
+    monkeypatch.setattr(app_module, 'inspect', OldSchema)
+    monkeypatch.setattr(app_module, 'RICH_TEXT_ENABLED', False)
+    monkeypatch.setattr(app_module, 'RICH_TEXT_ENFORCED', False)
+    assert owner.get('/api/capabilities').json()['rich_text'] is False
+    assert visitor.get(f"/api/posts/{post['id']}").json()['body_format'] == []
+    response = owner.post('/api/posts', json={'title': 'Rich', 'body': 'Text',
+                                                'body_format': [{'start': 0, 'end': 1, 'color': 'blue'}]})
+    assert response.status_code == 503
+    monkeypatch.setattr(app_module, 'RICH_TEXT_ENFORCED', True)
+    assert visitor.get(f"/api/posts/{post['id']}").status_code == 503
+
+
+def test_rich_text_private_visibility_and_writes_can_be_paused(clients, monkeypatch):
+    owner, visitor, suffix = clients
+    _register_edit_user(owner, 'private-rich', suffix)
+    _register_edit_user(visitor, 'private-viewer', suffix)
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', True)
+    monkeypatch.setattr(app_module, 'RICH_TEXT_ENABLED', True)
+    payload = {'title': 'Private', 'body': 'Secret 🚲 words', 'visibility': 'private',
+               'body_format': [{'start': 7, 'end': 8, 'color': 'purple'}]}
+    result = owner.post('/api/posts', json=payload)
+    assert result.status_code == 201
+    post_id = result.json()['id']
+    assert visitor.get(f'/api/posts/{post_id}').status_code == 404
+    assert visitor.get('/api/posts', params={'q': 'Secret'}).json() == []
+    assert owner.get(f'/api/posts/{post_id}').json()['body_format'] == payload['body_format']
+    monkeypatch.setattr(app_module, 'RICH_TEXT_ENABLED', False)
+    assert owner.get('/api/capabilities').json()['rich_text'] is False
+    assert owner.get(f'/api/posts/{post_id}').json()['body_format'] == payload['body_format']
+    snapshot = owner.get(f'/api/posts/{post_id}/edit').json()
+    blocked = _edit_request(owner, post_id, snapshot['revision'], {**payload, 'body_format': []})
+    assert blocked.status_code == 503
+    assert owner.get(f'/api/posts/{post_id}').json()['body_format'] == payload['body_format']
+
+
+def test_nontransactional_or_invalid_format_storage_fails_closed(clients, monkeypatch):
+    owner, visitor, suffix = clients
+    _register_edit_user(owner, 'broken-rich', suffix)
+    monkeypatch.setattr(app_module, 'RICH_TEXT_ENABLED', True)
+    payload = {'title': 'Rich', 'body': 'safe', 'body_format': [{'start': 0, 'end': 2, 'color': 'green'}]}
+    monkeypatch.setattr(app_module, 'rich_text_storage_transactional', lambda db: False)
+    assert owner.post('/api/posts', json=payload).status_code == 503
+    assert owner.get('/api/me/posts').json() == []
+    monkeypatch.setattr(app_module, 'rich_text_storage_transactional', lambda db: True)
+    post_id = owner.post('/api/posts', json=payload).json()['id']
+    with SessionLocal() as db:
+        db.get(PostTextFormat, post_id).ranges_json = '[{"start":0,"end":100,"color":"red"}]'
+        db.commit()
+    response = visitor.get(f'/api/posts/{post_id}')
+    assert response.status_code == 503 and response.json()['detail']['code'] == 'RICH_TEXT_STORAGE_INVALID'

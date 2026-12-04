@@ -24,7 +24,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image, UnidentifiedImageError
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError, field_validator, model_validator
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, create_engine, select, func, delete, update, inspect, and_, or_, true, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
@@ -40,6 +40,9 @@ PRIVATE_POSTS_ENABLED = os.getenv('PRIVATE_POSTS_ENABLED', 'false').lower() == '
 # enforcement must remain on if creation is temporarily disabled.
 PRIVATE_POSTS_ENFORCED = os.getenv('PRIVATE_POSTS_ENFORCED', 'true').lower() == 'true'
 POST_EDIT_ENABLED = os.getenv('POST_EDIT_ENABLED', 'true').lower() == 'true'
+# Enable writes only after the formats table and every serving process are upgraded.
+RICH_TEXT_ENABLED = os.getenv('RICH_TEXT_ENABLED', 'false').lower() == 'true'
+RICH_TEXT_ENFORCED = os.getenv('RICH_TEXT_ENFORCED', 'false').lower() == 'true'
 UPLOAD_DIR = Path(os.getenv('UPLOAD_DIR', str(Path(__file__).resolve().parent / 'uploads'))).resolve()
 IMAGE_FORMATS = {'JPEG': ('jpg', 'image/jpeg'), 'PNG': ('png', 'image/png'), 'WEBP': ('webp', 'image/webp')}
 engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args={'check_same_thread': False} if DATABASE_URL.startswith('sqlite') else {})
@@ -105,6 +108,12 @@ class PostPrivacy(Base):
     __tablename__ = 'post_privacy'
     __table_args__ = {'mysql_engine': 'InnoDB'}
     post_id: Mapped[int] = mapped_column(ForeignKey('posts.id'), primary_key=True)
+
+class PostTextFormat(Base):
+    __tablename__ = 'post_text_formats'
+    __table_args__ = {'mysql_engine': 'InnoDB'}
+    post_id: Mapped[int] = mapped_column(ForeignKey('posts.id', ondelete='CASCADE'), primary_key=True)
+    ranges_json: Mapped[str] = mapped_column(Text, nullable=False)
 
 class PostImage(Base):
     __tablename__ = 'post_images'
@@ -212,6 +221,37 @@ class ResetPassword(TokenRequest):
     password: str = Field(min_length=8, max_length=128)
     password_confirm: str = Field(min_length=8, max_length=128)
 
+class BodyFormatRange(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(ge=1)
+    color: Literal['red', 'orange', 'green', 'blue', 'purple'] | None = None
+    size: Literal['small', 'large'] | None = None
+    bold: StrictBool | None = None
+    italic: StrictBool | None = None
+
+    @field_validator('bold', 'italic', mode='before')
+    @classmethod
+    def enabled_style_only(cls, value):
+        # A disabled style is represented by omitting the field, not by
+        # accepting strings, numbers, false, or null from a client.
+        if value is not True:
+            raise ValueError('style must be true or omitted')
+        return value
+
+    @model_validator(mode='after')
+    def valid_style(self):
+        if self.end <= self.start or (self.color is None and self.size is None and self.bold is None and self.italic is None):
+            raise ValueError('invalid range')
+        return self
+
+def validate_body_format(body, ranges):
+    previous_end = 0
+    for item in ranges:
+        if item.start < previous_end or item.end > len(body):
+            raise ValueError('overlapping or out-of-range formatting')
+        previous_end = item.end
+
 class CreatePost(BaseModel):
     model_config = ConfigDict(extra='forbid')
     title: str = Field(min_length=1, max_length=80)
@@ -223,6 +263,21 @@ class CreatePost(BaseModel):
     phone: str | None = Field(default=None, max_length=100)
     whatsapp: str | None = Field(default=None, max_length=100)
     telegram: str | None = Field(default=None, max_length=100)
+    body_format: list[BodyFormatRange] | None = Field(default=None, max_length=256)
+
+    @model_validator(mode='before')
+    @classmethod
+    def reject_trimmed_format(cls, value):
+        if (isinstance(value, dict) and value.get('body_format') and
+                isinstance(value.get('body'), str) and value['body'] != value['body'].strip()):
+            raise ValueError('formatted body must already be trimmed')
+        return value
+
+    @model_validator(mode='after')
+    def validate_format(self):
+        if self.body_format:
+            validate_body_format(self.body, self.body_format)
+        return self
     @field_validator('title', 'body')
     @classmethod
     def nonblank(cls, value):
@@ -549,10 +604,62 @@ def check_private_creation(visibility, db):
             error(503, 'PRIVATE_STORAGE_UNAVAILABLE')
     return available
 
+def rich_text_table_available(db):
+    if 'post_text_formats_available' not in db.info:
+        db.info['post_text_formats_available'] = inspect(db.connection()).has_table('post_text_formats')
+    available = db.info['post_text_formats_available']
+    if (RICH_TEXT_ENABLED or RICH_TEXT_ENFORCED) and not available:
+        error(503, 'RICH_TEXT_STORAGE_UNAVAILABLE')
+    return available
+
+def rich_text_storage_transactional(db):
+    dialect = db.get_bind().dialect.name
+    if dialect == 'sqlite':
+        return True
+    if dialect not in {'mysql', 'mariadb'}:
+        return False
+    rows = db.execute(text("""SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('posts', 'post_text_formats')""")).all()
+    engines = {name.lower(): (engine or '').lower() for name, engine in rows}
+    return all(engines.get(name) == 'innodb' for name in ('posts', 'post_text_formats'))
+
+def decode_body_format(body, raw):
+    if raw is None:
+        return []
+    try:
+        values = json.loads(raw)
+        if not isinstance(values, list) or not values or len(values) > 256:
+            raise ValueError('invalid stored formatting')
+        ranges = [BodyFormatRange.model_validate(value) for value in values]
+        validate_body_format(body, ranges)
+        return [item.model_dump(exclude_none=True) for item in ranges]
+    except (ValueError, TypeError, ValidationError):
+        error(503, 'RICH_TEXT_STORAGE_INVALID')
+
+def body_formats_for_posts(db, posts):
+    ids = [post.id for post in posts]
+    if not ids or not rich_text_table_available(db):
+        return {}
+    values = {}
+    for start in range(0, len(ids), 500):
+        values.update(db.execute(select(PostTextFormat.post_id, PostTextFormat.ranges_json)
+                                 .where(PostTextFormat.post_id.in_(ids[start:start + 500]))).all())
+    return values
+
+def require_rich_text_write(db):
+    if not rich_text_table_available(db) or not RICH_TEXT_ENABLED or not rich_text_storage_transactional(db):
+        error(503, 'RICH_TEXT_UNAVAILABLE')
+
+def encoded_body_format(ranges):
+    return json.dumps([item.model_dump(exclude_none=True) for item in ranges], ensure_ascii=False,
+                      separators=(',', ':'))
+
 @app.get('/api/capabilities')
 def capabilities(db: Session = Depends(db_session)):
     available = privacy_table_available(db)
-    return {'private_posts': PRIVATE_POSTS_ENABLED and available, 'post_edit': POST_EDIT_ENABLED and available}
+    rich_available = rich_text_table_available(db)
+    return {'private_posts': PRIVATE_POSTS_ENABLED and available, 'post_edit': POST_EDIT_ENABLED and available,
+            'rich_text': bool(RICH_TEXT_ENABLED and rich_available and rich_text_storage_transactional(db))}
 
 def public_ids_table_available(db):
     # Schema availability is cached only within this database session. A legacy
@@ -589,7 +696,7 @@ def public_ids_for_posts(db, posts):
     return result
 
 
-def public_post(post, author_name, user, db, privacy_available=None, public_ids=None):
+def public_post(post, author_name, user, db, privacy_available=None, public_ids=None, body_formats=None):
     if privacy_available is None:
         privacy_available = privacy_table_available(db)
     is_private = bool(privacy_available and db.get(PostPrivacy, post.id))
@@ -600,7 +707,11 @@ def public_post(post, author_name, user, db, privacy_available=None, public_ids=
         public_id = identifier.public_id if identifier else None
     else:
         public_id = public_ids.get(post.id)
+    if body_formats is None:
+        body_formats = body_formats_for_posts(db, [post])
+    body_format = decode_body_format(post.body, body_formats.get(post.id))
     return {'id': post.id, 'public_id': public_id, 'author_id': post.user_id, 'is_hidden': post.is_hidden, 'like_count': count, 'liked': liked, 'title': post.title, 'body': post.body, 'kind': post.kind,
+            'body_format': body_format,
             'price': float(post.price) if post.price is not None else None, 'currency': post.currency,
             'visibility': 'private' if is_private else 'public',
             'has_contacts': any(value and value.strip() for value in (post.phone, post.whatsapp, post.telegram)),
@@ -633,14 +744,16 @@ def list_posts(kind: Literal['post', 'secondhand'] | None = None, before_id: int
                                 and_(Post.created_at == cursor.created_at, Post.id < cursor.id)))
     rows = db.execute(query.order_by(Post.created_at.desc(), Post.id.desc()).limit(100)).all()
     public_ids = public_ids_for_posts(db, [post for post, _ in rows])
-    return [public_post(post, name, user, db, available, public_ids) for post, name in rows]
+    body_formats = body_formats_for_posts(db, [post for post, _ in rows])
+    return [public_post(post, name, user, db, available, public_ids, body_formats) for post, name in rows]
 
 @app.get('/api/me/posts')
 def list_my_posts(user: User = Depends(require_user), db: Session = Depends(db_session)):
     available = privacy_table_available(db)
     posts = db.scalars(select(Post).where(Post.user_id == user.id, Post.is_deleted == False).order_by(Post.created_at.desc(), Post.id.desc())).all()
     public_ids = public_ids_for_posts(db, posts)
-    return [public_post(post, user.display_name, user, db, available, public_ids) for post in posts]
+    body_formats = body_formats_for_posts(db, posts)
+    return [public_post(post, user.display_name, user, db, available, public_ids, body_formats) for post in posts]
 
 @app.get('/api/public-posts/{public_id}')
 def get_public_post(public_id: str, user: User | None = Depends(current_user), db: Session = Depends(db_session)):
@@ -690,13 +803,17 @@ def owned_editable_post(db: Session, post_id: int, user: User, *, lock: bool = F
     return post, available
 
 
-def post_edit_revision(post: Post, private: bool, images=None):
+def post_edit_revision(post: Post, private: bool, images=None, body_format=None):
     # Hash only editable state. Likes and comments do not invalidate a draft.
     state = {'title': post.title, 'body': post.body, 'kind': post.kind,
              'price': str(post.price) if post.price is not None else None,
              'currency': post.currency, 'phone': post.phone, 'whatsapp': post.whatsapp,
              'telegram': post.telegram, 'private': private,
              'images': [image.id for image in (post.images if images is None else images)]}
+    # Keep revisions byte-for-byte compatible with older writers for plain posts.
+    # Local preview reads from its own backend but saves through the live one.
+    if body_format:
+        state['body_format'] = body_format
     return hashlib.sha256(json.dumps(state, ensure_ascii=False, sort_keys=True,
                                      separators=(',', ':')).encode('utf-8')).hexdigest()
 
@@ -707,14 +824,16 @@ def get_post_for_edit(post_id: int, user: User = Depends(require_user), db: Sess
     # disabled; it never exposes anyone else's draft or hidden post.
     post, available = owned_editable_post(db, post_id, user)
     private = bool(available and db.get(PostPrivacy, post.id))
-    return {'post': public_post(post, user.display_name, user, db, available),
-            'revision': post_edit_revision(post, private)}
+    rendered = public_post(post, user.display_name, user, db, available)
+    return {'post': rendered,
+            'revision': post_edit_revision(post, private, body_format=rendered['body_format'])}
 
 
 @app.post('/api/posts/{post_id}/edit')
 async def edit_post(post_id: int, request: Request,
                     x_requested_with: str | None = Header(default=None),
                     x_benote_contacts_enabled: str | None = Header(default=None),
+                    x_benote_text_format_version: str | None = Header(default=None),
                     user: User = Depends(require_user), db: Session = Depends(db_session)):
     if not POST_EDIT_ENABLED:
         error(503, 'POST_EDIT_UNAVAILABLE')
@@ -744,9 +863,22 @@ async def edit_post(post_id: int, request: Request,
         marker = db.scalar(select(PostPrivacy).where(PostPrivacy.post_id == post.id).with_for_update()) if available else None
         edit_images = db.scalars(select(PostImage).where(PostImage.post_id == post.id)
                                  .order_by(PostImage.id).with_for_update()).all()
+        formats_available = rich_text_table_available(db)
+        format_row = db.scalar(select(PostTextFormat).where(PostTextFormat.post_id == post.id).with_for_update()) if formats_available else None
+        existing_format = decode_body_format(post.body, format_row.ranges_json if format_row else None)
         private = bool(marker)
-        if not hmac.compare_digest(revision, post_edit_revision(post, private, edit_images)):
+        if not hmac.compare_digest(revision, post_edit_revision(post, private, edit_images, existing_format)):
             error(409, 'EDIT_CONFLICT')
+        if data.body_format is None and existing_format and data.body != post.body:
+            error(409, 'RICH_TEXT_FIELD_REQUIRED')
+        # A previous formatter may understand color/size but discard newer
+        # bold/italic attributes while reserializing. Require an explicit
+        # version from clients replacing formatting on such a post.
+        if (data.body_format is not None and x_benote_text_format_version != '2'
+                and any(item.get('bold') is True or item.get('italic') is True for item in existing_format)):
+            error(409, 'RICH_TEXT_VERSION_REQUIRED')
+        if data.body_format is not None and (data.body_format or existing_format):
+            require_rich_text_write(db)
         old_ids = [image.id for image in edit_images]
         keep_set = set(keep_ids)
         if [i for i in old_ids if i in keep_set] != keep_ids:
@@ -765,12 +897,21 @@ async def edit_post(post_id: int, request: Request,
             for upload in images:
                 name, media_type = await run_in_threadpool(store_image, upload, written_paths)
                 db.add(PostImage(post_id=post.id, storage_name=name, media_type=media_type))
-            values = data.model_dump(exclude={'visibility'})
+            values = data.model_dump(exclude={'visibility', 'body_format'})
             if data.kind == 'post':
                 values['price'] = None
                 values['currency'] = None
             for key, value in values.items():
                 setattr(post, key, value)
+            if data.body_format is not None:
+                if data.body_format:
+                    encoded_format = encoded_body_format(data.body_format)
+                    if format_row:
+                        format_row.ranges_json = encoded_format
+                    else:
+                        db.add(PostTextFormat(post_id=post.id, ranges_json=encoded_format))
+                elif format_row:
+                    db.delete(format_row)
             if data.visibility == 'private' and not private:
                 db.add(PostPrivacy(post_id=post.id))
             elif data.visibility == 'public' and marker:
@@ -805,12 +946,16 @@ def create_post(data: CreatePost, x_benote_contacts_enabled: str | None = Header
     validate_selected_contacts(data, x_benote_contacts_enabled)
     validate_product_price(data)
     available = check_private_creation(data.visibility, db)
-    post = Post(**data.model_dump(exclude={'visibility'}), user_id=user.id)
+    if data.body_format:
+        require_rich_text_write(db)
+    post = Post(**data.model_dump(exclude={'visibility', 'body_format'}), user_id=user.id)
     db.add(post)
     db.flush()
     add_post_public_id(db, post.id)
     if data.visibility == 'private':
         db.add(PostPrivacy(post_id=post.id))
+    if data.body_format:
+        db.add(PostTextFormat(post_id=post.id, ranges_json=encoded_body_format(data.body_format)))
     db.commit()
     db.refresh(post)
     return public_post(post, user.display_name, user, db, available)
@@ -864,15 +1009,19 @@ async def create_post_with_images(
         validate_selected_contacts(data, x_benote_contacts_enabled)
         validate_product_price(data)
         available = check_private_creation(data.visibility, db)
+        if data.body_format:
+            require_rich_text_write(db)
         written_paths = []
         try:
             UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-            record = Post(**data.model_dump(exclude={'visibility'}), user_id=user.id)
+            record = Post(**data.model_dump(exclude={'visibility', 'body_format'}), user_id=user.id)
             db.add(record)
             db.flush()
             add_post_public_id(db, record.id)
             if data.visibility == 'private':
                 db.add(PostPrivacy(post_id=record.id))
+            if data.body_format:
+                db.add(PostTextFormat(post_id=record.id, ranges_json=encoded_body_format(data.body_format)))
             for upload in images:
                 name, media_type = await run_in_threadpool(store_image, upload, written_paths)
                 db.add(PostImage(post_id=record.id, storage_name=name, media_type=media_type))

@@ -410,7 +410,7 @@
 .detail-action-button { display: flex; flex: none; align-items: center; justify-content: center; min-width: 52px; min-height: 44px; gap: 4px; padding: 0 4px; background: transparent; color: #516d59; font-size: 13px; }
 .detail-action-button.is-liked { color: #3e6b50; }
 .comment-sheet { bottom: var(--comment-keyboard-offset, 0px); }
-.comment-sheet-content { max-height: max(100px, calc(100dvh - var(--comment-keyboard-offset, 0px) - 16px)); overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px calc(10px + env(safe-area-inset-bottom)); }
+.comment-sheet-content { max-height: max(100px, calc(100dvh - var(--comment-keyboard-offset, 0px) - 16px)); overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px calc(4px + var(--comment-safe-bottom, env(safe-area-inset-bottom))); }
 .comment-sheet-form { display: flex; flex-direction: column; }
 .comment-sheet-input { position: relative; margin-bottom: 8px; }
 .comment-sheet-form textarea { width: 100%; min-height: 92px; max-height: 32vh; margin: 0; padding: 13px 48px 13px 14px; border: 1px solid transparent; border-radius: 16px; background: #f3f6f2; color: var(--app-ink); font-size: 16px; line-height: 1.5; resize: vertical; }
@@ -440,3 +440,29 @@
 .emoji-attribution a { color: inherit; }
 .comment-sheet-error { margin: 0 0 6px; color: #b85550; font-size: 13px; }
 @media (max-width: 350px) { .detail-action-bar { gap: 4px; padding-left: 10px; padding-right: 10px; } .detail-action-button { min-width: 44px; } .comment-send { padding: 0 9px; } }
+
+/* Formatting is rendered through fixed classes, never arbitrary user CSS. */
+.rich-color-red { color: #b94a48; }
+.rich-color-orange { color: #ad6525; }
+.rich-color-green { color: #39704b; }
+.rich-color-blue { color: #376da0; }
+.rich-color-purple { color: #805a9d; }
+.rich-size-small { font-size: .85em; }
+.rich-size-large { font-size: 1.25em; }
+.rich-bold { font-weight: 700; }
+.rich-italic { font-style: italic; }
+.rich-editor { margin-top: 10px; }
+.rich-editor-field { position: relative; }
+.rich-editor-input { min-height: clamp(180px, 30vh, 260px); outline: none; font-size: 16px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--app-ink); }
+.rich-editor-input p { margin: 0; min-height: 1.7em; }
+.rich-editor-input:focus-visible { box-shadow: inset 0 -2px 0 #88a88f; }
+.rich-editor-placeholder { position: absolute; top: 0; left: 0; color: #a5b4a7; font-size: 16px; line-height: 1.7; pointer-events: none; }
+.rich-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; gap: 6px; padding-top: 10px; border-top: 1px solid var(--app-line); }
+.rich-toolbar-label { grid-column: 1 / -1; color: #708377; font-size: 13px; }
+.rich-emphasis-controls { display: flex; gap: 4px; }
+.rich-emphasis-button { display: grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0; border: 1px solid #dfe9e0; border-radius: 12px; background: #f7faf7; color: #496552; font-size: 17px; }
+.rich-emphasis-button.active { border-color: #9ebaa6; background: #e6f0e8; color: #315d42; }
+.editor-main .rich-toolbar label.rich-toolbar-control:not(.upload-tile) { display: block; min-width: 0; margin: 0; }
+.rich-toolbar-control select { width: 100%; min-width: 0; height: 44px; padding: 0 6px; border: 1px solid #dfe9e0; border-radius: 12px; background: #f7faf7; color: #496552; font-size: 16px; }
+.rich-editor-help { margin: 6px 0 0; color: #849589; font-size: 12px; line-height: 1.5; }
+@media (forced-colors: active) { .rich-editor-input:focus-visible { outline: 2px solid Highlight; } }

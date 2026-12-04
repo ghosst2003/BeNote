@@ -1,10 +1,12 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import RichTextEditor from './lazyRichEditor.js'
+import { trimmedRichValue } from './richText.js'
 
-const props = defineProps({ postId: { type: Number, required: true }, api: { type: Function, required: true }, imageUrl: { type: Function, required: true }, t: { type: Object, required: true }, canSave: Boolean, privatePostsAvailable: Boolean })
+const props = defineProps({ postId: { type: Number, required: true }, api: { type: Function, required: true }, imageUrl: { type: Function, required: true }, t: { type: Object, required: true }, canSave: Boolean, privatePostsAvailable: Boolean, richTextAvailable: Boolean })
 const emit = defineEmits(['cancel', 'saved', 'auth-error'])
 const state = ref('loading'), busy = ref(false), notice = ref(''), revision = ref('')
-const title = ref(''), body = ref(''), photos = ref([])
+const title = ref(''), body = ref(''), bodyFormat = ref([]), originalHasFormat = ref(false), photos = ref([])
 const phone = ref(''), whatsapp = ref(''), telegram = ref(''), includeContacts = ref(false)
 const isProduct = ref(false), price = ref(''), currency = ref('CNY'), visibility = ref('public'), originalVisibility = ref('public')
 const sheet = ref(null), sheetKind = ref(null)
@@ -17,6 +19,7 @@ async function load() {
     const result = await props.api(`/posts/${props.postId}/edit`)
     const post = result.post
     revision.value = result.revision; title.value = post.title; body.value = post.body
+    bodyFormat.value = Array.isArray(post.body_format) ? post.body_format : []; originalHasFormat.value = bodyFormat.value.length > 0
     phone.value = post.phone || ''; whatsapp.value = post.whatsapp || ''; telegram.value = post.telegram || ''
     includeContacts.value = !!post.has_contacts; isProduct.value = post.kind === 'secondhand'
     price.value = post.price == null ? '' : String(post.price); currency.value = post.currency || 'CNY'
@@ -56,18 +59,24 @@ onMounted(load)
 async function save() {
   notice.value = ''
   if (!props.canSave || busy.value) return
-  if (!title.value.trim() || !body.value.trim()) { notice.value = 'publishMissing'; return }
+  const formatted = trimmedRichValue(body.value, bodyFormat.value)
+  if (!title.value.trim() || !formatted.body) { notice.value = 'publishMissing'; return }
+  if (Array.from(formatted.body).length > 10000 || formatted.format.length > 256) { notice.value = 'richLimit'; return }
+  if (!props.richTextAvailable && (formatted.format.length || originalHasFormat.value)) { notice.value = 'richUnavailable'; return }
   if (includeContacts.value && !hasContact.value) { notice.value = 'contactRequired'; document.getElementById('edit-phone')?.focus(); return }
   if (isProduct.value && !price.value.trim()) { notice.value = 'priceRequired'; document.getElementById('edit-price')?.focus(); return }
   if (isProduct.value && !/^\d{1,10}(?:\.\d{1,2})?$/.test(price.value.trim())) { notice.value = 'invalidPrice'; document.getElementById('edit-price')?.focus(); return }
   if (visibility.value === 'private' && originalVisibility.value !== 'private' && !props.privatePostsAvailable) { notice.value = 'privateUnavailable'; return }
   const data = new FormData()
-  data.append('post', JSON.stringify({title: title.value.trim(), body: body.value.trim(), kind: isProduct.value ? 'secondhand' : 'post', price: isProduct.value ? price.value.trim() : null, currency: isProduct.value ? currency.value : null, phone: includeContacts.value ? phone.value.trim() || null : null, whatsapp: includeContacts.value ? whatsapp.value.trim() || null : null, telegram: includeContacts.value ? telegram.value.trim() || null : null, visibility: visibility.value}))
+  const payload = {title: title.value.trim(), body: formatted.body, kind: isProduct.value ? 'secondhand' : 'post', price: isProduct.value ? price.value.trim() : null, currency: isProduct.value ? currency.value : null, phone: includeContacts.value ? phone.value.trim() || null : null, whatsapp: includeContacts.value ? whatsapp.value.trim() || null : null, telegram: includeContacts.value ? telegram.value.trim() || null : null, visibility: visibility.value}
+  if (props.richTextAvailable) payload.body_format = formatted.format
+  data.append('post', JSON.stringify(payload))
   data.append('keep_images', JSON.stringify(photos.value.filter(photo => photo.id).map(photo => photo.id)))
   data.append('revision', revision.value)
   photos.value.filter(photo => photo.file).forEach(photo => data.append('images', photo.file))
   const headers = { 'X-Requested-With': 'XMLHttpRequest' }
   if (includeContacts.value) headers['X-Benote-Contacts-Enabled'] = '1'
+  if (props.richTextAvailable) headers['X-Benote-Text-Format-Version'] = '2'
   busy.value = true
   try { emit('saved', await props.api(`/posts/${props.postId}/edit`, {method: 'POST', headers, body: data})) }
   catch (error) {
@@ -94,7 +103,7 @@ async function save() {
           <div v-for="(photo, index) in photos" :key="photo.preview" class="photo-preview"><img :src="photo.preview" :alt="`${t.photoAlt} ${index + 1}`"><button type="button" :disabled="busy" :aria-label="`${t.removePhoto} ${index + 1}`" @click="removePhoto(index)">×</button></div>
           <label class="upload-tile"><svg aria-hidden="true"><use href="#i-plus"/></svg><span class="visually-hidden">{{ t.addPhoto }}</span><input class="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp" multiple :disabled="busy" :aria-label="t.addPhoto" @change="addPhotos"></label>
         </div></section>
-        <section class="editor-writing"><label class="visually-hidden" for="edit-title">{{ t.titleLabel }}</label><input id="edit-title" v-model="title" :placeholder="t.editorTitlePlaceholder" maxlength="80" required><label class="visually-hidden" for="edit-body">{{ t.contentLabel }}</label><textarea id="edit-body" v-model="body" :placeholder="t.editorBodyPlaceholder" rows="7" maxlength="10000" required></textarea></section>
+        <section class="editor-writing"><label class="visually-hidden" for="edit-title">{{ t.titleLabel }}</label><input id="edit-title" v-model="title" :placeholder="t.editorTitlePlaceholder" maxlength="80" required><RichTextEditor v-model="body" v-model:body-format="bodyFormat" input-id="edit-body" :t="t" /></section>
         <section v-if="includeContacts" class="component-details"><div class="component-heading"><h2>{{ t.contact }}</h2><button type="button" class="component-remove" @click="includeContacts = false">{{ t.removeComponent }}</button></div><p class="contact-explanation">{{ visibility === 'private' ? t.privateContactHelp : t.contactPrivate }}</p><p class="contact-explanation">{{ t.contactRequired }}</p>
           <label for="edit-phone">{{ t.phone }}</label><input id="edit-phone" v-model="phone" type="tel" :placeholder="t.phoneHint" maxlength="100" autocomplete="tel"><label for="edit-whatsapp">{{ t.whatsapp }}</label><input id="edit-whatsapp" v-model="whatsapp" type="tel" :placeholder="t.whatsappHint" maxlength="100"><label for="edit-telegram">{{ t.telegram }}</label><input id="edit-telegram" v-model="telegram" :placeholder="t.telegramHint" maxlength="100">
         </section>

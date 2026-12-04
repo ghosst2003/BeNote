@@ -46,6 +46,11 @@ for (const headers of [
 }
 assert.equal(route('POST', '/api/posts/with-images').req.benoteTrustedPreviewUpload, true)
 assert.equal(route('GET', '/api/images/5').req.url, '/__benote_remote_images__api/images/5')
+const capabilities = route('GET', '/api/capabilities?refresh=1')
+assert.equal(capabilities.req.url, '/__benote_remote_images__api/capabilities?refresh=1')
+assert.equal(capabilities.req.benotePublicCapabilities, true)
+assert.equal(route('POST', '/api/capabilities').req.url, '/api/capabilities')
+assert.equal(route('GET', '/api/capabilities/extra').req.url, '/api/capabilities/extra')
 assert.equal(route('POST', '/__benote_remote_images__/api/posts/123/edit').res.statusCode, 404)
 
 const handlers = {}
@@ -59,6 +64,8 @@ edit.req.headers.cookie = 'benote_session=ordinary; benote_preview_session=previ
 assert.deepEqual(forwarded(edit.req), {cookie: 'benote_session=preview-token', origin: 'https://example.test'})
 edit.req.headers.cookie = 'benote_session=ordinary; other=private'
 assert.deepEqual(forwarded(edit.req), {origin: 'https://example.test'})
+capabilities.req.headers.cookie = 'benote_preview_session=preview-token'
+assert.deepEqual(forwarded(capabilities.req), {})
 const response = {headers: {'set-cookie': 'benote_session=changed', 'content-type': 'application/json'}}
 handlers.proxyRes(response)
 assert.deepEqual(response.headers, {'content-type': 'application/json'})

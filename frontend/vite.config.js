@@ -7,6 +7,8 @@ if (!/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(base)) throw new Error('VITE_BASE_PATH mus
 
 // Opt-in local preview only. Production owns the image files: use its existing
 // API for image reads, multipart publication, and editing, but keep other APIs local.
+// Capabilities must also come from the live writer: the local database may be
+// upgraded before the production write endpoints support a new feature.
 // A preview cookie is intentionally distinct from the ordinary local cookie.
 const remoteOrigin = process.env.BENOTE_REMOTE_IMAGE_ORIGIN
 const remotePrefix = `${base}__benote_remote_images__`
@@ -32,11 +34,13 @@ const previewRemoteImages = {
       const imagePrefix = `${base}api/images/`
       const imageId = path.startsWith(imagePrefix) ? path.slice(imagePrefix.length) : ''
       const isImage = req.method === 'GET' && /^\d+$/.test(imageId)
+      const isCapabilities = req.method === 'GET' && path === `${base}api/capabilities`
       const isUpload = req.method === 'POST' && path === `${base}api/posts/with-images`
       const postPrefix = `${base}api/posts/`
       const editId = path.startsWith(postPrefix) && path.endsWith('/edit') ? path.slice(postPrefix.length, -'/edit'.length) : ''
       const isEdit = req.method === 'POST' && /^\d+$/.test(editId)
-      if (!isImage && !isUpload && !isEdit) return next()
+      if (!isImage && !isUpload && !isEdit && !isCapabilities) return next()
+      if (isCapabilities) req.benotePublicCapabilities = true
       if (isUpload || isEdit) {
         // Never translate an arbitrary cross-site Origin into a trusted origin.
         // Preview is intentionally limited to an HTTP loopback host.
@@ -61,7 +65,7 @@ if (remoteTarget) {
     configure(proxyServer) {
       proxyServer.on('proxyReq', (proxyReq, req) => {
         // Forward only the preview session, renamed for the production API.
-        const previewCookie = (req.headers.cookie || '').split(';').map(part => part.trim()).find(part => part.startsWith('benote_preview_session='))
+        const previewCookie = !req.benotePublicCapabilities && (req.headers.cookie || '').split(';').map(part => part.trim()).find(part => part.startsWith('benote_preview_session='))
         if (previewCookie) proxyReq.setHeader('cookie', `benote_session=${previewCookie.slice('benote_preview_session='.length)}`)
         else proxyReq.removeHeader('cookie')
         if (req.benoteTrustedPreviewUpload) proxyReq.setHeader('origin', remoteTarget)
