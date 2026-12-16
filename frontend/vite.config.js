@@ -33,15 +33,20 @@ const previewRemoteImages = {
       const path = url.split('?', 1)[0]
       const imagePrefix = `${base}api/images/`
       const imageId = path.startsWith(imagePrefix) ? path.slice(imagePrefix.length) : ''
-      const isImage = req.method === 'GET' && /^\d+$/.test(imageId)
+      const commentImagePrefix = `${base}api/comment-images/`
+      const commentImageId = path.startsWith(commentImagePrefix) ? path.slice(commentImagePrefix.length) : ''
+      const isImage = req.method === 'GET' && (/^\d+$/.test(imageId) || /^\d+$/.test(commentImageId))
       const isCapabilities = req.method === 'GET' && path === `${base}api/capabilities`
       const isUpload = req.method === 'POST' && path === `${base}api/posts/with-images`
       const postPrefix = `${base}api/posts/`
       const editId = path.startsWith(postPrefix) && path.endsWith('/edit') ? path.slice(postPrefix.length, -'/edit'.length) : ''
       const isEdit = req.method === 'POST' && /^\d+$/.test(editId)
-      if (!isImage && !isUpload && !isEdit && !isCapabilities) return next()
+      const commentUploadId = path.startsWith(postPrefix) && path.endsWith('/comments/with-images') ? path.slice(postPrefix.length, -'/comments/with-images'.length) : ''
+      const isCommentUpload = req.method === 'POST' && /^\d+$/.test(commentUploadId)
+      const isCommentDelete = req.method === 'DELETE' && /^\d+\/comments\/\d+$/.test(path.startsWith(postPrefix) ? path.slice(postPrefix.length) : '')
+      if (!isImage && !isUpload && !isEdit && !isCommentUpload && !isCommentDelete && !isCapabilities) return next()
       if (isCapabilities) req.benotePublicCapabilities = true
-      if (isUpload || isEdit) {
+      if (isUpload || isEdit || isCommentUpload || isCommentDelete) {
         // Never translate an arbitrary cross-site Origin into a trusted origin.
         // Preview is intentionally limited to an HTTP loopback host.
         const host = req.headers.host || ''

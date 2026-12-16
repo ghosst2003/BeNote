@@ -46,6 +46,21 @@ for (const headers of [
 }
 assert.equal(route('POST', '/api/posts/with-images').req.benoteTrustedPreviewUpload, true)
 assert.equal(route('GET', '/api/images/5').req.url, '/__benote_remote_images__api/images/5')
+assert.equal(route('GET', '/api/comment-images/5').req.url, '/__benote_remote_images__api/comment-images/5')
+const commentUpload = route('POST', '/api/posts/123/comments/with-images?x=1')
+assert.equal(commentUpload.req.url, '/__benote_remote_images__api/posts/123/comments/with-images?x=1')
+assert.equal(commentUpload.req.benoteTrustedPreviewUpload, true)
+assert.equal(route('POST', '/api/posts/123/comments/with-images', {host: '127.0.0.1:5204', origin: 'https://evil.test'}).res.statusCode, 403)
+const commentDelete = route('DELETE', '/api/posts/123/comments/456')
+assert.equal(commentDelete.req.url, '/__benote_remote_images__api/posts/123/comments/456')
+assert.equal(commentDelete.req.benoteTrustedPreviewUpload, true)
+assert.equal(route('DELETE', '/api/posts/123/comments/456', {host: '127.0.0.1:5204', origin: 'https://evil.test'}).res.statusCode, 403)
+assert.equal(route('DELETE', '/api/posts/x/comments/456').req.url, '/api/posts/x/comments/456')
+assert.equal(route('GET', '/api/posts/123/comments/456').req.url, '/api/posts/123/comments/456')
+for (const path of ['/api/comment-images/x', '/api/comment-images/5/extra', '/api/posts/x/comments/with-images', '/api/posts/123/comments/with-images/extra']) {
+  const method = path.includes('comment-images') ? 'GET' : 'POST'
+  assert.equal(route(method, path).req.url, path)
+}
 const capabilities = route('GET', '/api/capabilities?refresh=1')
 assert.equal(capabilities.req.url, '/__benote_remote_images__api/capabilities?refresh=1')
 assert.equal(capabilities.req.benotePublicCapabilities, true)

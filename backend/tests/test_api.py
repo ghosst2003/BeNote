@@ -18,7 +18,7 @@ if not os.environ.get('DATABASE_URL'):
     os.environ['DATABASE_URL'] = f'sqlite:///{Path(tempfile.gettempdir()) / f"benote-test-{uuid.uuid4().hex}.db"}'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app as app_module
-from app import AdminAction, Base, Comment, CommentDeletion, CommentReply, EmailToken, LoginSession, Post, PostImage, PostPrivacy, PostPublicId, PostTextFormat, PostLike, Report, SessionLocal, User, app, engine
+from app import AdminAction, Base, Comment, CommentDeletion, CommentImage, CommentReply, EmailToken, LoginSession, Post, PostImage, PostPrivacy, PostPublicId, PostTextFormat, PostLike, Report, SessionLocal, User, app, engine
 
 @pytest.fixture
 def clients(tmp_path, monkeypatch):
@@ -58,6 +58,7 @@ def clients(tmp_path, monkeypatch):
             db.execute(delete(AdminAction).where(AdminAction.admin_id.in_(ids)))
             db.execute(delete(Report).where((Report.user_id.in_(ids)) | (Report.post_id.in_(post_ids))))
             comment_ids = select(Comment.id).where((Comment.user_id.in_(ids)) | (Comment.post_id.in_(post_ids)))
+            db.execute(delete(CommentImage).where(CommentImage.comment_id.in_(comment_ids)))
             db.execute(delete(CommentReply).where((CommentReply.comment_id.in_(comment_ids)) | (CommentReply.parent_id.in_(comment_ids))))
             db.execute(delete(CommentDeletion).where(CommentDeletion.comment_id.in_(comment_ids)))
             db.execute(delete(Comment).where((Comment.user_id.in_(ids)) | (Comment.post_id.in_(post_ids))))
@@ -401,7 +402,7 @@ def test_private_post_is_only_accessible_to_its_author(clients, monkeypatch):
         assert client.post('/api/auth/register', json={
             'email': f'{name.lower()}@{suffix}.example', 'password': 'strong-password', 'display_name': name,
         }).status_code == 201
-    assert owner.get('/api/capabilities').json() == {'private_posts': True, 'post_edit': True, 'rich_text': False, 'comment_threads': True}
+    assert owner.get('/api/capabilities').json() == {'private_posts': True, 'post_edit': True, 'rich_text': False, 'comment_threads': True, 'comment_images': False}
     result = owner.post('/api/posts/with-images',
                         data={'post': json.dumps({'title': 'Private title', 'body': 'Secret content', 'visibility': 'private'})},
                         files=[('images', ('private.png', make_image(), 'image/png'))],
@@ -507,12 +508,12 @@ def test_private_creation_fails_closed_on_legacy_schema(clients, monkeypatch):
     }).status_code == 201
     class LegacySchema:
         def has_table(self, name):
-            assert name in {'post_privacy', 'post_public_ids', 'post_text_formats', 'comments', 'comment_replies', 'comment_deletions'}
+            assert name in {'post_privacy', 'post_public_ids', 'post_text_formats', 'comments', 'comment_replies', 'comment_deletions', 'comment_images'}
             return False
     monkeypatch.setattr(app_module, 'inspect', lambda bind: LegacySchema())
     monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', False)
     monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENFORCED', False)
-    assert owner.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False, 'rich_text': False, 'comment_threads': False}
+    assert owner.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False, 'rich_text': False, 'comment_threads': False, 'comment_images': False}
     public = owner.post('/api/posts', json={'title': 'Public', 'body': 'Body'})
     assert public.status_code == 201 and public.json()['visibility'] == 'public'
     assert visitor.get(f"/api/posts/{public.json()['id']}").status_code == 200
@@ -544,7 +545,7 @@ with module.SessionLocal() as db:
     db.commit()
 with TestClient(module.app) as client:
     assert client.get('/api/posts').status_code == 200
-    assert client.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False, 'rich_text': False, 'comment_threads': True}
+    assert client.get('/api/capabilities').json() == {'private_posts': False, 'post_edit': False, 'rich_text': False, 'comment_threads': True, 'comment_images': False}
     assert client.post('/api/auth/login', json={'email': 'legacy@example.test', 'password': 'legacy-test-password'}).status_code == 200
     public = client.post('/api/posts', json={'title': 'Legacy public', 'body': 'Body'})
     assert public.status_code == 201 and public.json()['visibility'] == 'public'
@@ -798,6 +799,76 @@ def test_comment_missing_tables_compatibility_and_enforcement(clients, monkeypat
     assert owner.post(f'/api/posts/{pid}/comments', json={'body': 'ordinary'}).status_code == 503
 
 
+def test_comment_images_upload_reply_access_and_deletion(clients, monkeypatch):
+    owner, visitor, suffix = clients
+    monkeypatch.setattr(app_module, 'COMMENT_IMAGES_ENABLED', True)
+    assert owner.post('/api/auth/register', json={'email': f'image-owner@{suffix}.example', 'password': 'strong-password', 'display_name': 'Owner'}).status_code == 201
+    assert visitor.post('/api/auth/register', json={'email': f'image-visitor@{suffix}.example', 'password': 'strong-password', 'display_name': 'Visitor'}).status_code == 201
+    pid = owner.post('/api/posts', json={'title': 'Images', 'body': 'post'}).json()['id']
+    root = owner.post(f'/api/posts/{pid}/comments', json={'body': 'hello'}).json()['id']
+    data = {'comment': json.dumps({'body': '', 'parent_id': root})}
+    files = [('images', ('sample.png', make_image(), 'image/png'))]
+    url = f'/api/posts/{pid}/comments/with-images'
+    assert visitor.post(url, data=data, files=files).status_code == 403
+    response = visitor.post(url, data=data, files=files, headers={'X-Requested-With':'XMLHttpRequest'})
+    assert response.status_code == 201
+    reply = response.json(); assert reply['body'] == '' and reply['parent_id'] == root and len(reply['images']) == 1
+    image_url = reply['images'][0]['url']
+    image = owner.get(image_url)
+    assert image.status_code == 200 and image.headers['content-type'].startswith('image/png')
+    assert image.headers['cache-control'] == 'private, no-store'
+    assert owner.get(f'/api/posts/{pid}/comments').json()[1]['images'] == reply['images']
+    assert owner.delete(f"/api/posts/{pid}/comments/{reply['id']}").status_code == 403
+    assert visitor.delete(f"/api/posts/{pid}/comments/{reply['id']}").status_code == 200
+    assert owner.get(image_url).status_code == 404
+    assert not list(app_module.UPLOAD_DIR.iterdir())
+    second = visitor.post(url, data={'comment':'{"body":"photo"}'}, files=files, headers={'X-Requested-With':'XMLHttpRequest'}).json()
+    second_url = second['images'][0]['url']
+    with SessionLocal() as db:
+        account = db.scalar(select(User).where(User.email == f'image-visitor@{suffix}.example'))
+        account.is_disabled = True
+        db.commit()
+    assert owner.get(second_url).status_code == 404
+
+
+def test_comment_images_private_visibility_and_failed_upload_cleanup(clients, monkeypatch):
+    owner, visitor, suffix = clients
+    monkeypatch.setattr(app_module, 'COMMENT_IMAGES_ENABLED', True)
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', True)
+    owner.post('/api/auth/register', json={'email': f'image-private@{suffix}.example', 'password': 'strong-password', 'display_name': 'Owner'})
+    visitor.post('/api/auth/register', json={'email': f'image-other@{suffix}.example', 'password': 'strong-password', 'display_name': 'Other'})
+    pid = owner.post('/api/posts', json={'title': 'Private', 'body': 'post', 'visibility':'private'}).json()['id']
+    url = f'/api/posts/{pid}/comments/with-images'
+    headers = {'X-Requested-With':'XMLHttpRequest'}
+    files = [('images', ('ok.png', make_image(), 'image/png')), ('images', ('bad.png', b'not an image', 'image/png'))]
+    assert owner.post(url, data={'comment':'{"body":"draft"}'}, files=files, headers=headers).status_code == 422
+    assert owner.get(f'/api/posts/{pid}/comments').json() == []
+    assert not list(app_module.UPLOAD_DIR.iterdir())
+    result = owner.post(url, data={'comment':'{"body":""}'}, files=files[:1], headers=headers)
+    assert result.status_code == 201
+    image_url = result.json()['images'][0]['url']
+    assert visitor.get(image_url).status_code == 404
+    assert owner.get(image_url).status_code == 200
+
+
+def test_comment_images_legacy_schema_and_enforcement(monkeypatch, tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    old = create_engine(f'sqlite:///{tmp_path / "legacy-comment-images.db"}')
+    Base.metadata.create_all(old)
+    CommentImage.__table__.drop(old)
+    monkeypatch.setattr(app_module, 'COMMENT_IMAGES_ENABLED', False)
+    monkeypatch.setattr(app_module, 'COMMENT_IMAGES_ENFORCED', False)
+    with Session(old) as db:
+        assert app_module.comment_images_available(db) is False
+    monkeypatch.setattr(app_module, 'COMMENT_IMAGES_ENFORCED', True)
+    with Session(old) as db:
+        with pytest.raises(app_module.HTTPException) as exc:
+            app_module.comment_images_available(db)
+        assert exc.value.status_code == 503
+    old.dispose()
+
+
 def test_upgrade_existing_schema_twice_preserves_data(tmp_path):
     import subprocess
     from sqlalchemy import create_engine, text
@@ -1046,6 +1117,21 @@ def test_opaque_post_links_are_stable_random_and_respect_visibility(clients, mon
     assert visitor.get(url).status_code == 404
 
 
+def test_share_preview_returns_crawler_metadata_without_leaking_private_posts(clients, monkeypatch):
+    owner, visitor, suffix = clients
+    monkeypatch.setattr(app_module, 'PRIVATE_POSTS_ENABLED', True)
+    assert owner.post('/api/auth/register', json={'email': f'share@{suffix}.example', 'password': 'strong-password', 'display_name': 'Share'}).status_code == 201
+    public = owner.post('/api/posts', json={'title': 'A & B', 'body': 'A useful summary for link previews.'}).json()
+    private = owner.post('/api/posts', json={'title': 'Private', 'body': 'Do not expose this', 'visibility': 'private'}).json()
+    response = visitor.get(f"/api/share/{public['public_id']}")
+    assert response.status_code == 200
+    assert 'property="og:title" content="A &amp; B"' in response.text
+    assert 'property="og:description" content="A useful summary for link previews."' in response.text
+    assert f'property="og:url" content="http://testserver/api/share/{public["public_id"]}"' in response.text
+    assert '<link rel="canonical"' in response.text
+    assert 'http-equiv="refresh"' not in response.text
+    assert f'/?post={public["public_id"]}' in response.text
+    assert visitor.get(f"/api/share/{private['public_id']}").status_code == 404
 def test_opaque_links_are_generated_for_multipart_posts(clients):
     owner, _, suffix = clients
     assert owner.post('/api/auth/register', json={'email': f'owner@{suffix}.example', 'password': 'strong-password', 'display_name': 'Owner'}).status_code == 201

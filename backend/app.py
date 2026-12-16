@@ -1,6 +1,7 @@
 """BeNote's initial API. Set DATABASE_URL to a dedicated MySQL database."""
 import hashlib
 import hmac
+from html import escape
 import json
 import os
 import re
@@ -22,7 +23,7 @@ from urllib.parse import urlsplit
 from fastapi import BackgroundTasks, Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError, field_validator, model_validator
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, create_engine, select, func, delete, update, inspect, and_, or_, true, text
@@ -45,6 +46,9 @@ RICH_TEXT_ENABLED = os.getenv('RICH_TEXT_ENABLED', 'false').lower() == 'true'
 RICH_TEXT_ENFORCED = os.getenv('RICH_TEXT_ENFORCED', 'false').lower() == 'true'
 # Enable after migration and keep enabled once reply or deletion data exists.
 COMMENT_THREADS_ENFORCED = os.getenv('COMMENT_THREADS_ENFORCED', 'false').lower() == 'true'
+# Enable uploads only after the image table and every serving backend are upgraded.
+COMMENT_IMAGES_ENABLED = os.getenv('COMMENT_IMAGES_ENABLED', 'false').lower() == 'true'
+COMMENT_IMAGES_ENFORCED = os.getenv('COMMENT_IMAGES_ENFORCED', 'false').lower() == 'true'
 UPLOAD_DIR = Path(os.getenv('UPLOAD_DIR', str(Path(__file__).resolve().parent / 'uploads'))).resolve()
 IMAGE_FORMATS = {'JPEG': ('jpg', 'image/jpeg'), 'PNG': ('png', 'image/png'), 'WEBP': ('webp', 'image/webp')}
 engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args={'check_same_thread': False} if DATABASE_URL.startswith('sqlite') else {})
@@ -152,6 +156,14 @@ class CommentDeletion(Base):
     __table_args__ = {'mysql_engine': 'InnoDB'}
     comment_id: Mapped[int] = mapped_column(ForeignKey('comments.id', ondelete='CASCADE'), primary_key=True)
 
+class CommentImage(Base):
+    __tablename__ = 'comment_images'
+    __table_args__ = {'mysql_engine': 'InnoDB'}
+    id: Mapped[int] = mapped_column(primary_key=True)
+    comment_id: Mapped[int] = mapped_column(ForeignKey('comments.id', ondelete='CASCADE'), nullable=False, index=True)
+    storage_name: Mapped[str] = mapped_column(String(80), nullable=False, unique=True)
+    media_type: Mapped[str] = mapped_column(String(32), nullable=False)
+
 class Report(Base):
     __tablename__ = 'reports'
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -184,6 +196,16 @@ class TextInput(BaseModel):
 class CommentInput(TextInput):
     model_config = ConfigDict(extra='forbid')
     parent_id: StrictInt | None = Field(default=None, gt=0)
+
+class CommentImageInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    body: str = Field(default='', max_length=2000)
+    parent_id: StrictInt | None = Field(default=None, gt=0)
+
+    @field_validator('body')
+    @classmethod
+    def strip_body(cls, value):
+        return value.strip()
 
 class ReportInput(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
@@ -677,9 +699,11 @@ def encoded_body_format(ranges):
 def capabilities(db: Session = Depends(db_session)):
     available = privacy_table_available(db)
     rich_available = rich_text_table_available(db)
+    images_available = comment_images_available(db)
     return {'private_posts': PRIVATE_POSTS_ENABLED and available, 'post_edit': POST_EDIT_ENABLED and available,
             'rich_text': bool(RICH_TEXT_ENABLED and rich_available and rich_text_storage_transactional(db)),
-            'comment_threads': comment_threads_available(db)}
+            'comment_threads': comment_threads_available(db),
+            'comment_images': bool(COMMENT_IMAGES_ENABLED and images_available and comment_threads_available(db))}
 
 def public_ids_table_available(db):
     # Schema availability is cached only within this database session. A legacy
@@ -790,6 +814,63 @@ def get_public_post(public_id: str, user: User | None = Depends(current_user), d
     if not row:
         error(404, 'POST_NOT_FOUND')
     return public_post(row[0], row[1], user, db, available)
+
+
+@app.get('/api/share/{public_id}', response_class=HTMLResponse)
+def share_preview(public_id: str, request: Request, user: User | None = Depends(current_user), db: Session = Depends(db_session)):
+    """Return crawler-friendly metadata, then hand human visitors to the SPA.
+
+    WeChat and other link unfurlers do not run the Vue application, so the
+    share URL needs server-rendered Open Graph tags. The same visibility rules
+    as the public JSON endpoint prevent private posts from leaking metadata.
+    """
+    if not re.fullmatch(r'[0-9a-f]{32}', public_id) or not public_ids_table_available(db):
+        error(404, 'POST_NOT_FOUND')
+    available = privacy_table_available(db)
+    row = db.execute(select(Post, User.display_name).join(User, Post.user_id == User.id)
+                     .join(PostPublicId, PostPublicId.post_id == Post.id)
+                     .where(PostPublicId.public_id == public_id, Post.is_hidden == False,
+                            Post.is_deleted == False, User.is_disabled == False,
+                            privacy_filter(user, available))).first()
+    if not row:
+        error(404, 'POST_NOT_FOUND')
+    post, author_name = row
+    # Keep metadata compact and free of markup while retaining a useful teaser.
+    description = re.sub(r'\s+', ' ', (post.body or '')).strip()
+    if len(description) > 180:
+        description = description[:177].rstrip() + '…'
+    title = post.title.strip() or 'BeNote'
+    description = description or title
+    forwarded_proto = request.headers.get('x-forwarded-proto', '').split(',', 1)[0].strip().lower()
+    scheme = forwarded_proto if forwarded_proto in {'http', 'https'} else request.url.scheme
+    host = request.headers.get('host') or request.url.netloc
+    origin = f'{scheme}://{host}'
+    canonical = f'{origin}/api/share/{public_id}'
+    app_url = f'/?post={public_id}'
+    image = f'{origin}/api/images/{post.images[0].id}' if post.images else ''
+    tags = [
+        f'<title>{escape(title)} — BeNote</title>',
+        f'<meta name="description" content="{escape(description, quote=True)}">',
+        f'<meta property="og:type" content="article">',
+        f'<meta property="og:site_name" content="BeNote">',
+        f'<meta property="og:title" content="{escape(title, quote=True)}">',
+        f'<meta property="og:description" content="{escape(description, quote=True)}">',
+        f'<meta property="og:url" content="{escape(canonical, quote=True)}">',
+        f'<link rel="canonical" href="{escape(canonical, quote=True)}">',
+        f'<meta name="twitter:card" content="summary_large_image">',
+        f'<meta name="twitter:title" content="{escape(title, quote=True)}">',
+        f'<meta name="twitter:description" content="{escape(description, quote=True)}">',
+    ]
+    if image:
+        tags.extend([
+            f'<meta property="og:image" content="{escape(image, quote=True)}">',
+            '<meta property="og:image:alt" content="BeNote post image">',
+            f'<meta name="twitter:image" content="{escape(image, quote=True)}">',
+        ])
+    html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' + ''.join(tags)
+    html += '</head><body><p>Opening BeNote…</p>'
+    html += f'<script>location.replace({json.dumps(app_url)});</script></body></html>'
+    return HTMLResponse(html, headers={'Cache-Control': 'public, max-age=60'})
 
 
 @app.get('/api/posts/{post_id}')
@@ -1135,19 +1216,42 @@ def comment_threads_available(db):
     if COMMENT_THREADS_ENFORCED and not available: error(503, 'COMMENT_THREADS_UNAVAILABLE')
     return available
 
-def comment_response(comment, name, user=None, parent_id=None, deleted=False):
+def comment_images_available(db):
+    if 'comment_images_available' not in db.info:
+        available = inspect(db.connection()).has_table('comment_images')
+        if available and db.get_bind().dialect.name != 'sqlite':
+            if db.get_bind().dialect.name not in {'mysql', 'mariadb'}:
+                available = False
+            else:
+                rows = db.execute(text("""SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
+                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('comments', 'comment_images')""")).all()
+                engines = {name: (engine or '').lower() for name, engine in rows}
+                available = all(engines.get(name) == 'innodb' for name in ('comments', 'comment_images'))
+        db.info['comment_images_available'] = available
+    available = db.info['comment_images_available']
+    if (COMMENT_IMAGES_ENABLED or COMMENT_IMAGES_ENFORCED) and not available:
+        error(503, 'COMMENT_IMAGES_UNAVAILABLE')
+    return available
+
+def comment_response(comment, name, user=None, parent_id=None, deleted=False, images=None):
     return {'id': comment.id, 'author_name': None if deleted else name,
             'body': '' if deleted else comment.body,
             'created_at': comment.created_at.isoformat() + 'Z',
             'parent_id': parent_id, 'is_owner': bool(user and comment.user_id == user.id and not deleted),
-            'is_deleted': deleted}
+            'is_deleted': deleted, 'images': [] if deleted else (images or [])}
 
 @app.get('/api/posts/{post_id}/comments')
 def list_comments(post_id: int, user: User | None = Depends(current_user), db: Session = Depends(db_session)):
     visible_post(db, post_id, user)
     rows = db.execute(select(Comment, User.display_name).join(User, Comment.user_id == User.id).where(Comment.post_id == post_id, User.is_disabled == False).order_by(Comment.id)).all()
+    image_map = {}
+    if comment_images_available(db):
+        images = db.scalars(select(CommentImage).join(Comment, CommentImage.comment_id == Comment.id)
+                            .where(Comment.post_id == post_id).order_by(CommentImage.id)).all()
+        for image in images:
+            image_map.setdefault(image.comment_id, []).append({'id': image.id, 'url': f'/api/comment-images/{image.id}'})
     if not comment_threads_available(db):
-        return [comment_response(comment, name, user) for comment, name in rows]
+        return [comment_response(comment, name, user, images=image_map.get(comment.id)) for comment, name in rows]
     parents = dict(db.execute(select(CommentReply.comment_id, CommentReply.parent_id).join(Comment, CommentReply.comment_id == Comment.id).where(Comment.post_id == post_id)).all())
     deleted = set(db.scalars(select(CommentDeletion.comment_id).join(Comment, CommentDeletion.comment_id == Comment.id).where(Comment.post_id == post_id)).all())
     # Only retain a deleted comment as a placeholder if a visible descendant
@@ -1159,13 +1263,14 @@ def list_comments(post_id: int, user: User | None = Depends(current_user), db: S
         while current is not None and current not in parents_to_keep:
             parents_to_keep.add(current)
             current = parents.get(current)
-    return [comment_response(comment, name, user, parents.get(comment.id), comment.id in deleted)
+    return [comment_response(comment, name, user, parents.get(comment.id), comment.id in deleted, image_map.get(comment.id))
             for comment, name in rows if comment.id not in deleted or comment.id in parents_to_keep]
 
 @app.post('/api/posts/{post_id}/comments', status_code=201)
 def create_comment(post_id: int, data: CommentInput, user: User = Depends(require_user), db: Session = Depends(db_session)):
     visible_post(db, post_id, user)
     threads_available = comment_threads_available(db)
+    comment_images_available(db)
     if data.parent_id is not None:
         if not threads_available: error(503, 'COMMENT_THREADS_UNAVAILABLE')
         # Locking the parent serializes replies with deletion on MySQL.
@@ -1181,6 +1286,64 @@ def create_comment(post_id: int, data: CommentInput, user: User = Depends(requir
     db.commit()
     return comment_response(comment, user.display_name, user, data.parent_id)
 
+@app.post('/api/posts/{post_id}/comments/with-images', status_code=201)
+async def create_comment_with_images(post_id: int, request: Request,
+        x_requested_with: str | None = Header(default=None),
+        user: User = Depends(require_user), db: Session = Depends(db_session)):
+    if x_requested_with != 'XMLHttpRequest': error(403, 'INVALID_REQUEST')
+    visible_post(db, post_id, user)
+    if not comment_threads_available(db) or not comment_images_available(db) or not COMMENT_IMAGES_ENABLED:
+        error(503, 'COMMENT_IMAGES_UNAVAILABLE')
+    async with request.form(max_files=9) as form:
+        raw, uploads = form.get('comment'), form.getlist('images')
+        if not isinstance(raw, str) or not 1 <= len(uploads) <= 9 or any(not isinstance(item, UploadFile) for item in uploads):
+            error(422, 'VALIDATION_ERROR')
+        try:
+            data = CommentImageInput.model_validate_json(raw)
+        except ValidationError:
+            error(422, 'VALIDATION_ERROR')
+        if data.parent_id is not None:
+            parent = db.scalar(select(Comment).join(User, Comment.user_id == User.id).where(
+                Comment.id == data.parent_id, Comment.post_id == post_id, User.is_disabled == False).with_for_update())
+            deletion = db.scalar(select(CommentDeletion).where(CommentDeletion.comment_id == data.parent_id).with_for_update()) if parent else None
+            if not parent or deletion: error(404, 'COMMENT_NOT_FOUND')
+        written = []
+        try:
+            UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+            comment = Comment(post_id=post_id, user_id=user.id, body=data.body)
+            db.add(comment); db.flush()
+            if data.parent_id is not None:
+                db.add(CommentReply(comment_id=comment.id, parent_id=data.parent_id))
+            images = []
+            for upload in uploads:
+                name, media_type = await run_in_threadpool(store_image, upload, written)
+                image = CommentImage(comment_id=comment.id, storage_name=name, media_type=media_type)
+                db.add(image); images.append(image)
+            db.flush()
+            result = comment_response(comment, user.display_name, user, data.parent_id,
+                images=[{'id': image.id, 'url': f'/api/comment-images/{image.id}'} for image in images])
+            db.commit()
+            return result
+        except BaseException:
+            db.rollback()
+            for path in written:
+                try: path.unlink(missing_ok=True)
+                except OSError: logging.warning('Could not remove a staged comment image.')
+            raise
+
+@app.get('/api/comment-images/{image_id}')
+def get_comment_image(image_id: int, user: User | None = Depends(current_user), db: Session = Depends(db_session)):
+    if not comment_images_available(db) or not comment_threads_available(db): error(404, 'IMAGE_NOT_FOUND')
+    image = db.get(CommentImage, image_id)
+    comment = db.get(Comment, image.comment_id) if image else None
+    author = db.get(User, comment.user_id) if comment else None
+    if not comment or not author or author.is_disabled or db.get(CommentDeletion, comment.id): error(404, 'IMAGE_NOT_FOUND')
+    visible_post(db, comment.post_id, user)
+    if not re.fullmatch(r'[0-9a-f]{48}\.(?:jpg|png|webp)', image.storage_name): error(404, 'IMAGE_NOT_FOUND')
+    path = UPLOAD_DIR / image.storage_name
+    if not path.is_file(): error(404, 'IMAGE_NOT_FOUND')
+    return FileResponse(path, media_type=image.media_type, headers={'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store'})
+
 @app.delete('/api/posts/{post_id}/comments/{comment_id}')
 def delete_own_comment(post_id: int, comment_id: int, user: User = Depends(require_user), db: Session = Depends(db_session)):
     visible_post(db, post_id, user)
@@ -1189,9 +1352,14 @@ def delete_own_comment(post_id: int, comment_id: int, user: User = Depends(requi
     deletion = db.scalar(select(CommentDeletion).where(CommentDeletion.comment_id == comment_id).with_for_update()) if comment else None
     if not comment or deletion: error(404, 'COMMENT_NOT_FOUND')
     if comment.user_id != user.id: error(403, 'COMMENT_FORBIDDEN')
+    images = db.scalars(select(CommentImage).where(CommentImage.comment_id == comment.id)).all() if comment_images_available(db) else []
     comment.body = ''
     db.add(CommentDeletion(comment_id=comment_id))
     db.commit()
+    for image in images:
+        if re.fullmatch(r'[0-9a-f]{48}\.(?:jpg|png|webp)', image.storage_name):
+            try: (UPLOAD_DIR / image.storage_name).unlink(missing_ok=True)
+            except OSError: logging.warning('Could not remove a deleted comment image.')
     return {'deleted': True}
 
 @app.post('/api/posts/{post_id}/reports', status_code=201)

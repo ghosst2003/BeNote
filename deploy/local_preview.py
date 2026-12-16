@@ -244,6 +244,9 @@ def main():
                            PRIVATE_POSTS_ENFORCED='true' if private_enforced else 'false',
                            PRIVATE_POSTS_ENABLED='true' if private_ready else 'false',
                            POST_EDIT_ENABLED='true' if edit_ready else 'false',
+                           # Image writes are always handled by the production
+                           # backend; this local process has no upload directory.
+                           COMMENT_IMAGES_ENABLED='false',
                            COOKIE_NAME='benote_preview_session',
                            PUBLIC_BASE_URL=f'http://127.0.0.1:{args.frontend_port}/',
                            UPLOAD_DIR='/dev/null/benote-preview-uploads-disabled')

@@ -3,8 +3,8 @@ export function postShareUrl(id, basePath, publicBase, currentOrigin) {
   if (!/^[a-f0-9]{32}$/.test(String(id))) throw new Error('Invalid public post identifier')
   const url = new URL(basePath, publicBase || currentOrigin)
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Invalid share origin')
+  url.pathname = `${url.pathname.replace(/\/+$/, '')}/api/share/${String(id)}`
   url.search = ''; url.hash = ''
-  url.searchParams.set('post', String(id))
   return url.href
 }
 
